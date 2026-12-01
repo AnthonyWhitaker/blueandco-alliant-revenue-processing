@@ -54,6 +54,7 @@ import {
 } from '@/queries/jobs';
 import { queryKeys } from '@/queries/keys';
 
+import { ColumnFills } from './ColumnFills';
 import {
   jdeMappingColumns,
   unmatchedColumns,
@@ -88,8 +89,8 @@ function PaymentId({ job }: { job: Job }) {
   if (job.payment_id) {
     return (
       <Alert color="ledger" variant="light" icon={<IconInfoCircle />}>
-        Payment ID: <Code>{job.payment_id}</Code> (for reference; the Upload template leaves Payment
-        ID blank, to be filled in from the ledger afterwards)
+        Payment ID: <Code>{job.payment_id}</Code> (for reference; the Upload tab leaves Payment ID
+        blank unless you fill it in under “Fill in empty columns”)
       </Alert>
     );
   }
@@ -105,7 +106,7 @@ function PaymentId({ job }: { job: Job }) {
         <Group align="flex-end">
           <TextInput
             label="Payment ID"
-            description="Optional, for reference. The Upload template leaves it blank."
+            description="Optional, for reference. To put it in the Upload tab, fill it in under “Fill in empty columns”."
             value={value}
             onChange={(e) => {
               setValue(e.currentTarget.value);
@@ -567,6 +568,7 @@ function JobExport({ jobId }: { jobId: number }) {
           <PaymentId job={j} />
           <SignOff job={j} />
           <Exceptions job={j} />
+          <ColumnFills job={j} />
           <Stack gap="sm">
             <Title order={2}>Output preview</Title>
             <OutputPreview job={j} />

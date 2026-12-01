@@ -128,6 +128,33 @@ describe('Review page', () => {
     });
   });
 
+  it('searches members only while typing, never for the picked member\u2019s label', async () => {
+    const { fetchMock } = reviewApi([item()]);
+    const user = userEvent.setup();
+    await renderRoute('/review?job=42');
+    const searches = () =>
+      fetchMock.mock.calls
+        .map(([r]) => new URL(r.url))
+        .filter((url) => url.pathname === '/api/members')
+        .map((url) => url.searchParams.get('search'));
+
+    const mercy = await screen.findByRole('article', { name: 'MERCY GEN HOSP' });
+    const picker = within(mercy).getByRole('combobox', { name: /different member/ });
+    await user.type(picker, 'Clinic');
+    await user.click(await screen.findByRole('option', { name: /Mercy Clinic/ }));
+    expect(picker).toHaveValue('Mercy Clinic \u2014 PEC-11 (Omaha, NE)');
+
+    // Clearing used to send the picked member's label as one more (slow, pointless) search.
+    const pastDebounce = () => new Promise((resolve) => setTimeout(resolve, 400));
+    await pastDebounce();
+    const clear = mercy.querySelector<HTMLButtonElement>('.mantine-Select-section button');
+    if (!clear) throw new Error('no clear button');
+    await user.click(clear);
+    expect(picker).toHaveValue('');
+    await pastDebounce();
+    expect(searches()).toEqual(['Clinic']);
+  });
+
   it('creates a new facility when nothing matches and approves it', async () => {
     let created: unknown = null;
     const { approvals } = reviewApi([item({ suggestion: null, candidates: [] })], {

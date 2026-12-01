@@ -129,6 +129,12 @@ IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'ix_member_state')
     CREATE INDEX ix_member_state ON member(norm_state);
 GO
 
+-- Covers the member search's change check (count, active count, latest updated_at: core/member_search.py),
+-- so it reads this small index instead of the whole table.
+IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'ix_member_search_signature')
+    CREATE INDEX ix_member_search_signature ON member(updated_at, is_active);
+GO
+
 -- ---------------------------------------------------------------------------
 -- SUPPLIER EXTRACTION RULES  (Tier C — pivot_allocation job_type)
 -- Declares WHERE to find each dollar total in an arbitrarily-shaped pivot /
@@ -291,6 +297,7 @@ BEGIN
         column_mapping_json     NVARCHAR(MAX),
         manual_totals_json      NVARCHAR(MAX),  -- Tier C: {rule_name: amount} for manual_entry rules
         timeframe               NVARCHAR(500),
+        column_fills_json       NVARCHAR(MAX),
         reconciliation_json     NVARCHAR(MAX),
         created_at              DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
         completed_at            DATETIME2,

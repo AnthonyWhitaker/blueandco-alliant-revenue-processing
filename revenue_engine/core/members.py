@@ -9,6 +9,7 @@ from engine.payment_resolver import load_ledger_from_excel
 from models.common import Page
 from models.members import LedgerEntry, LedgerImportResult, Member, MemberImportResult, MemberInput
 
+from . import member_search
 from .errors import ConflictError, InvalidInputError, NotFoundError
 from .rows import row_dict, rows_dicts
 
@@ -23,21 +24,13 @@ def get_member(conn, member_id: int) -> Member:
     return Member.model_validate(row)
 
 
-def search_members(conn, term: Optional[str] = None, active_only: bool = True, limit: int = 20) -> Page[Member]:
-    """Case-insensitive substring search on name or entity code. No term = everything (paged)."""
-    where: list[str] = []
-    params: list = []
-    if active_only:
-        where.append("is_active = 1")
-    if term:
-        where.append("(lower(name) LIKE lower(?) OR lower(entity_code) LIKE lower(?))")
-        params += [f"%{term}%", f"%{term}%"]
-    clause = (" WHERE " + " AND ".join(where)) if where else ""
-    total = conn.execute(f"SELECT COUNT(*) FROM member{clause}", tuple(params)).fetchone()[0]
-    rows = execute_select(
-        conn, f"SELECT {_MEMBER_COLS} FROM member{clause} ORDER BY name LIMIT {int(limit)}", params or None
-    ).fetchall()
-    return Page[Member](items=[Member.model_validate(r) for r in rows_dicts(rows)], total=total)
+def search_members(conn=None, term: Optional[str] = None, active_only: bool = True, limit: int = 20) -> Page[Member]:
+    """Case-insensitive search on name, entity code or city, best matches first. No term = everything (paged).
+
+    Served from memory (core.member_search), not SQL. conn may be None: one is opened only when needed.
+    """
+    rows, total = member_search.search(conn, term, active_only, int(limit))
+    return Page[Member](items=[Member.model_validate(r) for r in rows], total=total)
 
 
 def create_member(conn, data: MemberInput) -> Member:
@@ -54,6 +47,7 @@ def create_member(conn, data: MemberInput) -> Member:
         state=data.state or None,
         zip_code=data.zip or None,
     )
+    member_search.put(conn, member_id)
     return get_member(conn, member_id)
 
 
@@ -62,6 +56,7 @@ def import_account_list(conn, file_path: str, replace_all: bool) -> MemberImport
         inserted, skipped, deactivated = load_account_list(conn, file_path, replace_all=replace_all)
     except (ValueError, KeyError) as e:
         raise InvalidInputError(f"Could not read the Account List: {e}") from e
+    member_search.reload(conn)
     return MemberImportResult(inserted=inserted, skipped=skipped, deactivated=deactivated)
 
 

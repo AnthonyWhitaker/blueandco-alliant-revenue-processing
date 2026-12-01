@@ -175,6 +175,8 @@ CREATE INDEX IF NOT EXISTS ix_member_canonical_key ON member(canonical_key);
 CREATE INDEX IF NOT EXISTS ix_member_entity_code   ON member(entity_code);
 CREATE INDEX IF NOT EXISTS ix_member_zip            ON member(norm_zip);
 CREATE INDEX IF NOT EXISTS ix_member_state          ON member(norm_state);
+-- Covers the member search's change check (core/member_search.py).
+CREATE INDEX IF NOT EXISTS ix_member_search_signature ON member(updated_at, is_active);
 
 -- ---------------------------------------------------------------------------
 -- MEMBER ALIASES
@@ -266,6 +268,7 @@ CREATE TABLE IF NOT EXISTS revenue_job (
     column_mapping_json     TEXT,              -- Confirmed column→canonical mapping
     manual_totals_json      TEXT,              -- Tier C: {rule_name: amount} for manual_entry rules, entered at upload
     timeframe               TEXT,              -- "Pmt For (Time Frame)", entered per run (free text)
+    column_fills_json       TEXT,              -- {field: value} written to the blank cells of Upload columns (Export page)
     reconciliation_json     TEXT,              -- Input vs output + exceptions totals (engine/reconciliation.py)
     created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     completed_at            TIMESTAMP,

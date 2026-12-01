@@ -94,9 +94,15 @@ def get_job(conn: Conn, job_id: int) -> Job:
     return jobs.get_job(conn, job_id)
 
 
-@router.patch("/jobs/{job_id}", responses=problems(404), response_model=Job, summary="Set the job's Salesforce Payment ID")
+@router.patch("/jobs/{job_id}", responses=problems(404), response_model=Job,
+              summary="Set the job's Salesforce Payment ID and/or its Upload column fill values")
 def patch_job(conn: Conn, job_id: int, body: JobPatch) -> Job:
-    return jobs.set_payment_id(conn, job_id, body.payment_id)
+    job = jobs.get_job(conn, job_id)
+    if body.column_fills is not None:
+        job = jobs.set_column_fills(conn, job_id, body.column_fills)
+    if body.payment_id is not None:
+        job = jobs.set_payment_id(conn, job_id, body.payment_id)
+    return job
 
 
 @router.delete("/jobs/{job_id}", responses=problems(404, 409), response_model=Job,

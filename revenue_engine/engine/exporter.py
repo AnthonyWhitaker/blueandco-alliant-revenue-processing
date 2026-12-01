@@ -23,6 +23,8 @@ Upload template rules, the same for every supplier:
   - Payment ID, Date Received: blank (filled in from the ledger afterwards)
   - Pmt For (Time Frame): the timeframe entered for the run (revenue_job.timeframe)
   - every other column the template has stays, blank when there's no value
+  - fill values (revenue_job.column_fills_json, entered on the Export page) are then written
+    to the cells of their column that are still blank; a cell with a value is never replaced
 """
 
 import json
@@ -143,7 +145,51 @@ def export_job(conn: object, job_id: int, output_dir: str | Path) -> list[Export
     return exported
 
 
+# Upload columns a fill value can be entered for: API field name -> column title. Not the facility
+# (Pec, Facility ID) or the amounts (Volume, Total Revenue), which come from the file; not
+# Revenue Type or Keep/Return?, which always have a value.
+FILL_COLUMNS = {
+    "contract_id": "Contract ID",
+    "payment_id": "Payment ID",
+    "earned_period": "Earned Period",
+    "pmt_for_time_frame": "Pmt For (Time Frame)",
+    "date_received": "Date Received",
+    "comments": "Comments",
+    "date_refunded": "Date Refunded",
+    "rebate_retained": "Rebate Retained",
+    "amount_retained": "Amount Retained",
+    "retained_reason": "Retained Reason",
+}
+
+
+def _is_blank_cell(val) -> bool:
+    return _is_missing(val) or (isinstance(val, str) and not val.strip())
+
+
+def build_upload(conn: object, job_id: int) -> tuple[pd.DataFrame, dict[str, int]]:
+    """
+    The Upload tab with the job's fill values applied, and how many cells of each
+    fillable column (by field name) are blank before they are applied.
+    """
+    records = _upload_records(conn, job_id)
+    job = conn.execute("SELECT column_fills_json FROM revenue_job WHERE id = ?", (job_id,)).fetchone()
+    fills = json.loads((job and job["column_fills_json"]) or "{}")
+    blanks = {field: sum(1 for r in records if _is_blank_cell(r[title])) for field, title in FILL_COLUMNS.items()}
+    for field, value in fills.items():
+        title = FILL_COLUMNS.get(field)
+        if title is None or _is_blank_cell(value):
+            continue
+        for r in records:
+            if _is_blank_cell(r[title]):
+                r[title] = value
+    return pd.DataFrame(records, columns=SF_UPLOAD_COLUMNS), blanks
+
+
 def _build_upload_df(conn: object, job_id: int) -> pd.DataFrame:
+    return build_upload(conn, job_id)[0]
+
+
+def _upload_records(conn: object, job_id: int) -> list[dict]:
     rows = conn.execute(
         """
         SELECT
@@ -171,8 +217,7 @@ def _build_upload_df(conn: object, job_id: int) -> pd.DataFrame:
         """,
         (job_id,),
     ).fetchall()
-    df = pd.DataFrame([dict(r) for r in rows], columns=SF_UPLOAD_COLUMNS)
-    return df
+    return [dict(r) for r in rows]
 
 
 def _build_validation_df(conn: object, job_id: int) -> pd.DataFrame:
@@ -278,7 +323,10 @@ def _write_sheet(ws, df: pd.DataFrame, hfmt, col_widths=None, date_fmt=None) -> 
     for row_idx, row in enumerate(df.itertuples(index=False, name=None), start=1):
         for col_idx, val in enumerate(row):
             if _is_missing(val):
-                ws.write(row_idx, col_idx, "")
+                # A blank date cell still carries the date format, so a date typed or pasted
+                # into it later shows as a date instead of Excel's serial number.
+                if col_idx in date_cols:
+                    ws.write_blank(row_idx, col_idx, None, date_fmt)
             elif col_idx in date_cols and isinstance(d := _as_date(val), date):
                 ws.write_datetime(row_idx, col_idx, datetime(d.year, d.month, d.day), date_fmt)
             else:
@@ -488,13 +536,16 @@ def export_to_dataframes(
     conn: object,
     job_id: int,
 ) -> dict[str, pd.DataFrame]:
-    """
-    Return the four output DataFrames without writing a file.
-    Useful for previewing in the Streamlit UI.
-    """
+    """Return the four output DataFrames without writing a file (the preview)."""
+    return preview_frames(conn, job_id)[0]
+
+
+def preview_frames(conn: object, job_id: int) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
+    """The four output DataFrames, and build_upload's blank-cell counts for the Upload tab."""
+    upload, blanks = build_upload(conn, job_id)
     return {
-        "Upload":      _build_upload_df(conn, job_id),
+        "Upload":      upload,
         "Validation":  _build_validation_df(conn, job_id),
         "Unmatched":   _build_unmatched_df(conn, job_id),
         "JDE Mapping": _build_jde_mapping_df(conn, job_id),
-    }
+    }, blanks

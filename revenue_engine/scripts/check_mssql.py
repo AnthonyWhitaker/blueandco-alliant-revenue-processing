@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import jobs, members, misc, reviews, tier_c  # noqa: E402
 from engine.db import init_db, is_mssql  # noqa: E402
+from models.jobs import UploadColumnFills  # noqa: E402
 from models.members import MemberInput  # noqa: E402
 from models.reviews import ReviewApproval, ReviewNotMember  # noqa: E402
 from engine.gpo_key import load_gpo_key  # noqa: E402
@@ -72,6 +73,16 @@ outputs = jobs.create_outputs(conn, job.id)
 name, content = jobs.read_output(conn, job.id, outputs[0].id)
 check("export", content[:2] == b"PK" and len(jobs.list_outputs(conn, job.id)) == 4, name)
 check("member search", members.search_members(conn, term="mercy").total == 1)
+members.create_member(conn, MemberInput(name="Search Check Clinic", city="Tulsa"))
+check("member search sees a new member (index signature query)",
+      [m.name for m in members.search_members(conn, term="check tulsa").items] == ["Search Check Clinic"])
+filled = jobs.set_column_fills(conn, job.id, UploadColumnFills(date_received=date(2025, 7, 2), payment_id="PAY-FILL"))
+upload_preview = jobs.get_preview(conn, job.id)
+check("column fills (column_fills_json) reach the preview",
+      filled.column_fills.payment_id == "PAY-FILL"
+      and {(r.payment_id, r.date_received) for r in upload_preview.upload} == {("PAY-FILL", date(2025, 7, 2))}
+      and upload_preview.upload_blanks["payment_id"] == len(upload_preview.upload))
+check("export with column fills", jobs.create_outputs(conn, job.id)[0].available)
 check("ledger listing", members.list_ledger_entries(conn, limit=5).total == 1)
 
 # Members without a Salesforce Account ID: several may exist (ux_member_account_id is filtered),

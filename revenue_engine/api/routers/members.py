@@ -30,14 +30,17 @@ def _attachment(content: bytes, file_name: str) -> Response:
 
 
 @router.get("/members", response_model=Page[Member], tags=["members"],
-            summary="Search members by name or entity code")
+            summary="Search members by name, entity code or city",
+            description="Every word of the search has to be in the member's name, one of its entity codes or "
+                        "its city. Best matches first: an exact entity code, then names starting with the "
+                        "search, then names with words starting with its words, then the rest.")
 def search_members(
-    conn: Conn,
     search: Optional[str] = None,
     active_only: bool = True,
     limit: Annotated[int, Query(ge=1, le=200)] = 20,
 ) -> Page[Member]:
-    return members.search_members(conn, term=search, active_only=active_only, limit=limit)
+    # No connection dependency: the search is answered from memory (core.member_search).
+    return members.search_members(None, term=search, active_only=active_only, limit=limit)
 
 
 @router.post("/members", responses=problems(409), response_model=Member, status_code=status.HTTP_201_CREATED, tags=["members"])

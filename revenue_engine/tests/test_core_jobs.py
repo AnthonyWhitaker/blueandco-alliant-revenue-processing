@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from io import BytesIO
 
 import openpyxl
@@ -6,6 +6,7 @@ import pytest
 
 from core import jobs, reviews, tier_c
 from core.errors import ConflictError, InvalidInputError, NotFoundError
+from models.jobs import UploadColumnFills
 from models.reviews import ReviewApproval
 from models.tier_c import AllocationRuleInput, ExtractionRuleInput
 
@@ -189,3 +190,71 @@ def test_manual_totals_are_checked(conn, seeded, manual_supplier, tmp_path):
     with pytest.raises(InvalidInputError, match="must be a number"):
         jobs.create_job(conn, manual_supplier, [("k.xlsx", content)], date(2025, 7, 2),
                         manual_totals={"Rebate": float("nan")})
+
+
+# --- fill values for blank Upload columns ---------------------------------------
+
+def _upload_sheet(conn, job_id):
+    output = jobs.create_outputs(conn, job_id)[0]
+    ws = openpyxl.load_workbook(BytesIO(jobs.read_output(conn, job_id, output.id)[1]))["Upload"]
+    header = [c.value for c in ws[1]]
+    return ws, header
+
+
+def test_preview_counts_blank_cells_per_fillable_column(conn, processed_job):
+    preview = jobs.get_preview(conn, processed_job["job_id"])
+    # Two Upload rows. Payment ID and Date Received are always blank; the fixture job has no timeframe.
+    assert preview.upload_blanks["payment_id"] == 2
+    assert preview.upload_blanks["date_received"] == 2
+    assert preview.upload_blanks["pmt_for_time_frame"] == 2
+    assert preview.upload_blanks["earned_period"] == 0
+    assert preview.upload_blanks["contract_id"] == 0
+    assert "volume" not in preview.upload_blanks and "pec" not in preview.upload_blanks
+
+
+def test_column_fills_go_to_blank_cells_of_preview_and_workbook(conn, processed_job):
+    job_id = processed_job["job_id"]
+    earned_before = [r.earned_period for r in jobs.get_preview(conn, job_id).upload]
+    job = jobs.set_column_fills(conn, job_id, UploadColumnFills(
+        payment_id=" a0X123 ", date_received=date(2025, 7, 2), pmt_for_time_frame="3q25",
+        earned_period=date(1999, 1, 1), contract_id="OTHER", amount_retained=12.5, comments="   ",
+    ))
+    assert job.column_fills.pmt_for_time_frame == "3Q25"          # normalized like the upload form's timeframe
+    assert job.column_fills.comments is None                      # blank text is no fill
+
+    preview = jobs.get_preview(conn, job_id)
+    assert {r.payment_id for r in preview.upload} == {"a0X123"}
+    assert {r.date_received for r in preview.upload} == {date(2025, 7, 2)}
+    assert {r.pmt_for_time_frame for r in preview.upload} == {"3Q25"}
+    assert {r.amount_retained for r in preview.upload} == {12.5}
+    # Cells that have a value keep it: the fill is only for blanks.
+    assert [r.earned_period for r in preview.upload] == earned_before
+    assert {r.contract_id for r in preview.upload} == {"CON-1"}
+    # The counts stay those before the fill, so the page still shows where each value goes.
+    assert preview.upload_blanks["payment_id"] == 2
+
+    ws, header = _upload_sheet(conn, job_id)
+    cell = ws.cell(row=2, column=header.index("Date Received") + 1)
+    assert cell.value == datetime(2025, 7, 2) and cell.number_format == "mm/dd/yyyy"    # a real Excel date
+    assert ws.cell(row=2, column=header.index("Payment ID") + 1).value == "a0X123"
+    assert ws.cell(row=3, column=header.index("Amount Retained") + 1).value == 12.5
+
+
+def test_column_fills_are_replaced_as_a_set_and_validated(conn, processed_job):
+    job_id = processed_job["job_id"]
+    jobs.set_column_fills(conn, job_id, UploadColumnFills(payment_id="P1", comments="note"))
+    job = jobs.set_column_fills(conn, job_id, UploadColumnFills(comments="other"))
+    assert job.column_fills.payment_id is None and job.column_fills.comments == "other"
+    assert {r.payment_id for r in jobs.get_preview(conn, job_id).upload} == {None}
+    with pytest.raises(InvalidInputError):
+        jobs.set_column_fills(conn, job_id, UploadColumnFills(pmt_for_time_frame="Q3 2025"))
+    assert jobs.set_column_fills(conn, job_id, UploadColumnFills()).column_fills == UploadColumnFills()
+
+
+def test_blank_date_cells_keep_the_date_format(conn, processed_job):
+    """A date typed into a blank Date Received cell shows as a date, not Excel's serial number."""
+    ws, header = _upload_sheet(conn, processed_job["job_id"])
+    for title in ("Date Received", "Date Refunded"):
+        cell = ws.cell(row=2, column=header.index(title) + 1)
+        assert cell.value is None and cell.number_format == "mm/dd/yyyy"
+    assert ws.cell(row=2, column=header.index("Comments") + 1).number_format == "General"
