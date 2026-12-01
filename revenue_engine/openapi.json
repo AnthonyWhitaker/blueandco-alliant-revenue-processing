@@ -368,7 +368,7 @@
         "tags": [
           "jobs"
         ],
-        "summary": "Set the job's Salesforce Payment ID",
+        "summary": "Set the job's Salesforce Payment ID and/or its Upload column fill values",
         "operationId": "patch_job_api_jobs__job_id__patch",
         "parameters": [
           {
@@ -2436,7 +2436,8 @@
         "tags": [
           "members"
         ],
-        "summary": "Search members by name or entity code",
+        "summary": "Search members by name, entity code or city",
+        "description": "Every word of the search has to be in the member's name, one of its entity codes or its city. Best matches first: an exact entity code, then names starting with the search, then names with words starting with its words, then the rest.",
         "operationId": "search_members_api_members_get",
         "parameters": [
           {
@@ -4488,6 +4489,10 @@
             "title": "Timeframe",
             "description": "\"Pmt For (Time Frame)\" for every Upload row, entered at upload."
           },
+          "column_fills": {
+            "$ref": "#/components/schemas/UploadColumnFills",
+            "description": "Values written to the blank cells of Upload columns, entered on the Export page."
+          },
           "file_count": {
             "type": "integer",
             "title": "File Count",
@@ -4696,17 +4701,34 @@
       "JobPatch": {
         "properties": {
           "payment_id": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Payment Id"
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Id",
+            "description": "The job's Salesforce Payment ID."
+          },
+          "column_fills": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UploadColumnFills"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replaces all of the job's fill values. The outputs already written keep theirs: generate a new version (POST /jobs/{job_id}/outputs) to apply them."
           }
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "payment_id"
-        ],
-        "title": "JobPatch"
+        "title": "JobPatch",
+        "description": "Send payment_id, column_fills, or both."
       },
       "JobPreview": {
         "properties": {
@@ -4716,6 +4738,14 @@
             },
             "type": "array",
             "title": "Upload"
+          },
+          "upload_blanks": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Upload Blanks",
+            "description": "Per fillable Upload column (field name): how many of its cells are blank before the job's fill values (Job.column_fills) are applied. The upload rows above have them applied."
           },
           "validation": {
             "items": {
@@ -6491,6 +6521,128 @@
           "product_line"
         ],
         "title": "UnmatchedSheetRow"
+      },
+      "UploadColumnFills": {
+        "properties": {
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          },
+          "payment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Id"
+          },
+          "earned_period": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earned Period"
+          },
+          "pmt_for_time_frame": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmt For Time Frame",
+            "description": "XQYY, e.g. 1Q26."
+          },
+          "date_received": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date Received"
+          },
+          "comments": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comments"
+          },
+          "date_refunded": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date Refunded"
+          },
+          "rebate_retained": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rebate Retained"
+          },
+          "amount_retained": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Retained"
+          },
+          "retained_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UploadColumnFills",
+        "description": "One value per Upload column, written to every cell of that column that would otherwise be blank.\n\nCells that already have a value are never replaced. Columns left out (or null) get no fill."
       },
       "UploadSheetRow": {
         "properties": {

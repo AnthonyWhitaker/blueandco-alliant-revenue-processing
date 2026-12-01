@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { job, jobOutput, reconciliation } from '@/test/fixtures';
@@ -97,6 +97,63 @@ describe('Export page', () => {
 
     expect(await screen.findByText('PAY-9')).toBeInTheDocument();
     expect(body).toEqual({ payment_id: 'PAY-9' });
+  });
+
+  it('fills the blank cells of a column and writes a new version with the values', async () => {
+    const calls: string[] = [];
+    let body: unknown = null;
+    const blankPreview = {
+      ...preview,
+      upload: [{ ...preview.upload[0], date_received: null }],
+      upload_blanks: { date_received: 1, comments: 1, amount_retained: 1, contract_id: 0 },
+    };
+    api([job()], (byId) => ({
+      'GET /api/jobs/42/preview': () => json(blankPreview),
+      'PATCH /api/jobs/42': async (request) => {
+        calls.push('PATCH');
+        body = await request.json();
+        byId.set(
+          42,
+          job({ column_fills: { date_received: '2026-03-01', comments: 'Q1 true-up' } }),
+        );
+        return json(byId.get(42));
+      },
+      'POST /api/jobs/42/outputs': () => {
+        calls.push('POST outputs');
+        return json([jobOutput({ id: 2, file_name: 'v2 Processed.xlsx' })], 201);
+      },
+    }));
+    const user = userEvent.setup();
+    await renderRoute('/export?job=42');
+
+    const form = await screen.findByRole('form', { name: 'Fill in empty columns' });
+    // Only columns with blank cells are offered.
+    expect(within(form).queryByLabelText('Contract ID')).not.toBeInTheDocument();
+    expect(within(form).queryByLabelText('Payment ID')).not.toBeInTheDocument();
+    const save = within(form).getByRole('button', { name: 'Save and write new version' });
+    expect(save).toBeDisabled();
+
+    await user.type(within(form).getByLabelText('Amount Retained'), 'abc');
+    expect(within(form).getByText('Enter a number')).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    await user.clear(within(form).getByLabelText('Amount Retained'));
+
+    // The date entered at upload is offered for Date Received.
+    await user.click(within(form).getByRole('button', { name: 'Use 2026-03-01' }));
+    await user.type(within(form).getByLabelText('Comments'), ' Q1 true-up ');
+    await user.click(save);
+
+    await waitFor(() => {
+      expect(calls).toEqual(['PATCH', 'POST outputs']);
+    });
+    expect(body).toEqual({
+      column_fills: { date_received: '2026-03-01', comments: 'Q1 true-up' },
+    });
+    expect(
+      await screen.findByText(/A new version of the output files has them/),
+    ).toBeInTheDocument();
+    expect(within(form).getByLabelText('Comments')).toHaveValue('Q1 true-up');
+    expect(save).toBeDisabled();
   });
 
   it('lets a needs_review job with nothing pending be signed off (F8)', async () => {

@@ -15,11 +15,11 @@ from typing import Optional
 from engine.constants import EXTRACT_MANUAL_ENTRY, JOB_TYPE_PIVOT_ALLOCATION, STATUS_COMPLETED, STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_PROCESSING, STATUS_UPLOADED
 from engine.constants import EXC_PROCESSING_ERROR
 from engine.db import execute_select, get_last_insert_id
-from engine.exporter import OutputLocationError, export_job, export_to_dataframes
+from engine.exporter import OutputLocationError, export_job, preview_frames
 from engine.normalizer import guess_supplier_from_filename, parse_date_from_filename, parse_deposit_amount_from_filename
 from engine.processor import failure_message, process_job
 from models.enums import JobStatus
-from models.jobs import FileNameInference, Job, JobException, JobFile, JobOutput, JobPreview
+from models.jobs import FileNameInference, Job, JobException, JobFile, JobOutput, JobPreview, UploadColumnFills
 
 from .errors import ConflictError, InvalidInputError, NotFoundError
 from .rows import frame_records, row_dict, rows_dicts
@@ -328,6 +328,22 @@ def set_payment_id(conn, job_id: int, payment_id: str) -> Job:
     return get_job(conn, job_id)
 
 
+def set_column_fills(conn, job_id: int, fills: UploadColumnFills) -> Job:
+    """Replace the job's fill values: one value per Upload column for the cells that would be blank.
+
+    They show in the preview at once and are written by the next export (create_outputs);
+    output files already written are not changed.
+    """
+    get_job(conn, job_id)
+    if fills.pmt_for_time_frame:
+        fills = fills.model_copy(update={"pmt_for_time_frame": normalize_timeframe(fills.pmt_for_time_frame)})
+    values = fills.model_dump(mode="json", exclude_none=True)
+    conn.execute("UPDATE revenue_job SET column_fills_json = ? WHERE id = ?",
+                 (json.dumps(values) if values else None, job_id))
+    conn.commit()
+    return get_job(conn, job_id)
+
+
 def list_exceptions(conn, job_id: int) -> list[JobException]:
     get_job(conn, job_id)
     rows = conn.execute(
@@ -340,9 +356,10 @@ def list_exceptions(conn, job_id: int) -> list[JobException]:
 
 def get_preview(conn, job_id: int) -> JobPreview:
     get_job(conn, job_id)
-    frames = export_to_dataframes(conn, job_id)
+    frames, upload_blanks = preview_frames(conn, job_id)
     return JobPreview(
         upload=frame_records(frames["Upload"], _SHEET_COLUMNS["Upload"]),
+        upload_blanks=upload_blanks,
         validation=frame_records(frames["Validation"], _SHEET_COLUMNS["Validation"]),
         unmatched=frame_records(frames["Unmatched"], _SHEET_COLUMNS["Unmatched"]),
         jde_mapping=frame_records(frames["JDE Mapping"], _SHEET_COLUMNS["JDE Mapping"]),

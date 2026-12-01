@@ -7,6 +7,7 @@ Interactive docs at /api/docs; schema at /api/openapi.json.
 """
 
 import logging
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import PlainTextResponse
 
+from core import member_search
 from core.jobs import fail_interrupted_jobs
 from engine.db import init_db
 from engine.gpo_key import suppliers_without_key
@@ -52,6 +54,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         conn.close()
     app.state.runner = BackgroundRunner()
+    # Load the member search index now, off the request path, so the first search is already fast.
+    threading.Thread(target=member_search.warm, name="member-search-warm", daemon=True).start()
     yield
     app.state.runner.shutdown()
 

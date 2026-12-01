@@ -79,6 +79,7 @@ The full diff is in the commit `ci: build the React app into the image and harde
 | `REVENUE_DB_PATH` | compose / local shell | runtime | `engine/db.py` | **Unchanged.** SQLite file when not on Azure SQL. Default `data/revenue.db`. |
 | `REVENUE_UPLOAD_DIR` | optional | runtime | `core/jobs.py` | New. Where uploaded supplier files are kept. Default `data/uploads` (ephemeral in the container, as `/tmp` was; see F7). |
 | `MAX_UPLOAD_MB` | optional | runtime | `api/settings.py` | New. Default 200, Streamlit's per-file limit. |
+| `MEMBER_SEARCH_RECHECK_SECONDS` | optional | runtime | `core/member_search.py` | Default 15. The member search is answered from memory; this is how often it checks the member table for changes made outside the API process (scripts). The API's own member changes show at once. |
 | `CORS_ALLOW_ORIGINS` | optional | runtime | `api/settings.py` | New. Comma-separated origins. Empty (default) = same-origin only. |
 | `LOG_LEVEL` | optional | runtime | `api/settings.py` | New. Default `INFO`. Logs go to stdout and then to Log Analytics, as before. |
 | `STATIC_DIR` | Dockerfile (`/app/frontend/dist`) | runtime | `api/spa.py` | New. Built SPA to serve. Empty = API only. |

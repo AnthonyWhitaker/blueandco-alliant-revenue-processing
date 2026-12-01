@@ -224,6 +224,13 @@ A supplier is a profile plus a column map. Add a dict like `MEDLINE` to `engine/
 
 ---
 
+
+## Member search
+
+The member pickers (Review, Admin) search as you type. The search is answered from memory, not SQL (`core/member_search.py`): a substring search can't use an index, so in SQL each keystroke scanned the whole member table, seconds per search at 150k members on the small Azure SQL tier. The API loads the columns the search needs at startup (about 150 MB for 150k members, a few seconds, in the background) and searches them in 10 to 30 ms. Every word typed has to be in the member's name, one of its entity codes or its city; an exact entity code comes first, then names starting with the search, then names with words starting with its words.
+
+It stays current without a restart: members created in the app are added at once, an Account List import reloads it when it finishes, and changes made outside the API process (scripts) are noticed within `MEMBER_SEARCH_RECHECK_SECONDS` (default 15) by a small count/latest-change query. This relies on the deployment's single API process (one replica, one worker).
+
 ## Output File Format
 
 Processing writes two files to `REVENUE_OUTPUT_DIR` (default `data/outputs`; it must not be the upload folder): `<name> Processed <YYYYMMDD-HHMMSS>.xlsx` and `<name> Exceptions <timestamp>.xlsx`. A file is never overwritten; **Generate new version** on the Export page (`POST /api/jobs/{id}/outputs`) writes another pair, e.g. after review decisions. Every file is listed and downloadable on the Export page.
@@ -237,7 +244,9 @@ The processed workbook has 4 tabs matching the Guerbet prototype:
 | **Unmatched** | Raw rows with no member match (for manual investigation) |
 | **JDE Mapping** | JDE# → PEC → DB name (cross-reference for future months) |
 
-Upload tab rules, the same for every supplier: Facility ID is the Premier entity code (or verified GPO ID) when there is one, else the Salesforce Account ID; Contract ID comes from the supplier profile; Payment ID and Date Received are blank (filled in from the ledger afterwards); Pmt For (Time Frame) is the timeframe entered at upload; the remaining columns stay, blank.
+Upload tab rules, the same for every supplier: Facility ID is the Premier entity code (or verified GPO ID) when there is one, else the Salesforce Account ID; Contract ID comes from the supplier profile; Payment ID and Date Received are blank (filled in from the ledger afterwards); Pmt For (Time Frame) is the timeframe entered at upload; the remaining columns stay, blank. Earned Period is the first of the month of each row's date; rows without a usable date get the first month of the run's timeframe.
+
+**Fill in empty columns** (Export page): for any Upload column that has blank cells (Contract ID, Payment ID, Earned Period, Pmt For, Date Received, Comments, Date Refunded, Rebate Retained, Amount Retained, Retained Reason) one value can be entered per job. It is written to every blank cell of that column, never over a cell that has a value, and saving writes a new version of the output files. Date columns are real Excel dates (mm/dd/yyyy), and blank date cells carry that format too, so a date typed in later shows as a date.
 
 The exceptions report has: **Reconciliation** (input vs output + exceptions), **Exceptions** (every row left out of the Upload tab, with the reason and source file/row), **Duplicates** (identical rows, kept and counted), **Dropped Rows** (summary/total rows stripped before processing).
 

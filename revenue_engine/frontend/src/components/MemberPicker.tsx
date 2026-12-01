@@ -22,11 +22,16 @@ interface MemberPickerProps extends Omit<
   error?: string | null;
 }
 
-/** Server-side member search (name or entity code) as a searchable select. */
+/** Server-side member search (name, entity code or city) as a searchable select. */
 export function MemberPicker({ value, onChange, activeOnly, error, ...props }: MemberPickerProps) {
   const [search, setSearch] = useState('');
-  const [debounced] = useDebouncedValue(search.trim(), 250);
-  const enabled = debounced.length >= MIN_SEARCH_LENGTH && debounced !== value?.label;
+  const typed = search.trim();
+  const [debounced] = useDebouncedValue(typed, 250);
+  // Search only once typing has paused (debounced has caught up with the input), and never for the
+  // selected member's own label: picking a member puts its label in the input, and clearing the
+  // field used to send that label as one last, pointless search.
+  const enabled =
+    debounced === typed && debounced.length >= MIN_SEARCH_LENGTH && debounced !== value?.label;
   const {
     data,
     isFetching,
@@ -43,7 +48,7 @@ export function MemberPicker({ value, onChange, activeOnly, error, ...props }: M
   }
 
   let nothingFound: string;
-  if (search.trim().length < MIN_SEARCH_LENGTH) nothingFound = 'Type at least 2 characters';
+  if (typed.length < MIN_SEARCH_LENGTH) nothingFound = 'Type at least 2 characters';
   else if (isFetching) nothingFound = 'Searching…';
   else nothingFound = 'No matching members found';
 
@@ -51,7 +56,7 @@ export function MemberPicker({ value, onChange, activeOnly, error, ...props }: M
     <Select
       searchable
       clearable
-      placeholder="Search by name or entity code…"
+      placeholder="Search by name, entity code or city…"
       {...props}
       data={options}
       value={value ? String(value.id) : null}

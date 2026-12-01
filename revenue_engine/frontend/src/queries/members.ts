@@ -10,7 +10,8 @@ export type Member = Schemas['Member'];
 export const membersQuery = (params: QueryParams<'/api/members'>) =>
   queryOptions({
     queryKey: queryKeys.members.search(params),
-    queryFn: () => unwrap(api.GET('/api/members', { params: { query: params } })),
+    // The signal cancels a search that a newer one has replaced.
+    queryFn: ({ signal }) => unwrap(api.GET('/api/members', { params: { query: params }, signal })),
     // Keep the previous results on screen while the next search loads.
     placeholderData: keepPreviousData,
   });

@@ -127,7 +127,7 @@ export interface paths {
     delete: operations['delete_job_api_jobs__job_id__delete'];
     options?: never;
     head?: never;
-    /** Set the job's Salesforce Payment ID */
+    /** Set the job's Salesforce Payment ID and/or its Upload column fill values */
     patch: operations['patch_job_api_jobs__job_id__patch'];
     trace?: never;
   };
@@ -527,7 +527,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Search members by name or entity code */
+    /**
+     * Search members by name, entity code or city
+     * @description Every word of the search has to be in the member's name, one of its entity codes or its city. Best matches first: an exact entity code, then names starting with the search, then names with words starting with its words, then the rest.
+     */
     get: operations['search_members_api_members_get'];
     put?: never;
     /** Create Member */
@@ -1239,6 +1242,8 @@ export interface components {
        * @description "Pmt For (Time Frame)" for every Upload row, entered at upload.
        */
       timeframe: string | null;
+      /** @description Values written to the blank cells of Upload columns, entered on the Export page. */
+      column_fills?: components['schemas']['UploadColumnFills'];
       /**
        * File Count
        * @description Number of source files combined in this job.
@@ -1327,10 +1332,18 @@ export interface components {
        */
       available: boolean;
     };
-    /** JobPatch */
+    /**
+     * JobPatch
+     * @description Send payment_id, column_fills, or both.
+     */
     JobPatch: {
-      /** Payment Id */
-      payment_id: string;
+      /**
+       * Payment Id
+       * @description The job's Salesforce Payment ID.
+       */
+      payment_id?: string | null;
+      /** @description Replaces all of the job's fill values. The outputs already written keep theirs: generate a new version (POST /jobs/{job_id}/outputs) to apply them. */
+      column_fills?: components['schemas']['UploadColumnFills'] | null;
     };
     /**
      * JobPreview
@@ -1339,6 +1352,13 @@ export interface components {
     JobPreview: {
       /** Upload */
       upload: components['schemas']['UploadSheetRow'][];
+      /**
+       * Upload Blanks
+       * @description Per fillable Upload column (field name): how many of its cells are blank before the job's fill values (Job.column_fills) are applied. The upload rows above have them applied.
+       */
+      upload_blanks?: {
+        [key: string]: number;
+      };
       /** Validation */
       validation: components['schemas']['ValidationSheetRow'][];
       /** Unmatched */
@@ -1944,6 +1964,37 @@ export interface components {
       fee_amount: number | null;
       /** Product Line */
       product_line: string | null;
+    };
+    /**
+     * UploadColumnFills
+     * @description One value per Upload column, written to every cell of that column that would otherwise be blank.
+     *
+     *     Cells that already have a value are never replaced. Columns left out (or null) get no fill.
+     */
+    UploadColumnFills: {
+      /** Contract Id */
+      contract_id?: string | null;
+      /** Payment Id */
+      payment_id?: string | null;
+      /** Earned Period */
+      earned_period?: string | null;
+      /**
+       * Pmt For Time Frame
+       * @description XQYY, e.g. 1Q26.
+       */
+      pmt_for_time_frame?: string | null;
+      /** Date Received */
+      date_received?: string | null;
+      /** Comments */
+      comments?: string | null;
+      /** Date Refunded */
+      date_refunded?: string | null;
+      /** Rebate Retained */
+      rebate_retained?: string | null;
+      /** Amount Retained */
+      amount_retained?: number | null;
+      /** Retained Reason */
+      retained_reason?: string | null;
     };
     /**
      * UploadSheetRow

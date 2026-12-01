@@ -219,7 +219,7 @@ export function ReviewCard({ item }: { item: ReviewItem }) {
             description={
               selection.kind === 'picked' && selection.created
                 ? 'New facility created for this customer'
-                : 'Search by name or entity code. Leave empty to use the suggestion.'
+                : 'Search by name, entity code or city. Leave empty to use the suggestion.'
             }
             activeOnly
             value={selection.kind === 'picked' ? selection.member : null}

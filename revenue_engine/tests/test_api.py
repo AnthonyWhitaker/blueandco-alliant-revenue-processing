@@ -154,6 +154,16 @@ def test_payment_id_patch_and_confirmation(client, processed_job):
     job_id = processed_job["job_id"]
     assert client.patch(f"/api/jobs/{job_id}", json={"payment_id": "PAY-X"}).json()["payment_id"] == "PAY-X"
     assert client.patch(f"/api/jobs/{job_id}", json={"payment_id": ""}).status_code == 422
+    # Fill values for blank Upload columns: saved on the job, shown in the preview.
+    r = client.patch(f"/api/jobs/{job_id}", json={"column_fills": {"date_received": "2025-07-02", "payment_id": "PAY-X"}})
+    assert r.status_code == 200 and r.json()["column_fills"]["date_received"] == "2025-07-02"
+    assert r.json()["payment_id"] == "PAY-X"                      # untouched by a fills-only patch
+    preview = client.get(f"/api/jobs/{job_id}/preview").json()
+    assert {row["date_received"] for row in preview["upload"]} == {"2025-07-02"}
+    assert preview["upload_blanks"]["date_received"] == len(preview["upload"])
+    assert client.patch(f"/api/jobs/{job_id}", json={"column_fills": {"pmt_for_time_frame": "soon"}}).status_code == 422
+    assert client.patch(f"/api/jobs/{job_id}", json={"column_fills": {"volume": 1}}).status_code == 422
+    assert client.patch(f"/api/jobs/{job_id}", json={}).status_code == 422
     assert client.post(f"/api/jobs/{job_id}/confirmation").status_code == 409
 
 

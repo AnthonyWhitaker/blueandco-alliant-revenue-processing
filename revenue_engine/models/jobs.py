@@ -2,7 +2,7 @@ import json
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from .common import ApiModel, InputModel
 from .enums import ArtifactType, JobPaymentIdSource, JobStatus, JobType, Severity
@@ -36,6 +36,29 @@ class Reconciliation(ApiModel):
     balanced: bool
 
 
+class UploadColumnFills(InputModel):
+    """One value per Upload column, written to every cell of that column that would otherwise be blank.
+
+    Cells that already have a value are never replaced. Columns left out (or null) get no fill.
+    """
+
+    contract_id: Optional[str] = None
+    payment_id: Optional[str] = None
+    earned_period: Optional[date] = None
+    pmt_for_time_frame: Optional[str] = Field(default=None, description="XQYY, e.g. 1Q26.")
+    date_received: Optional[date] = None
+    comments: Optional[str] = None
+    date_refunded: Optional[date] = None
+    rebate_retained: Optional[str] = None
+    amount_retained: Optional[float] = Field(default=None, allow_inf_nan=False)
+    retained_reason: Optional[str] = None
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _blank_is_no_fill(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
+
+
 class Job(ApiModel):
     id: int
     supplier_profile_id: int
@@ -65,6 +88,10 @@ class Job(ApiModel):
         description="Tier C: the totals entered at upload for manual_entry extraction rules, by rule name.",
     )
     timeframe: Optional[str] = Field(description='"Pmt For (Time Frame)" for every Upload row, entered at upload.')
+    column_fills: UploadColumnFills = Field(
+        default_factory=UploadColumnFills, validation_alias="column_fills_json",
+        description="Values written to the blank cells of Upload columns, entered on the Export page.",
+    )
     file_count: int = Field(description="Number of source files combined in this job.")
     reconciliation: Optional[Reconciliation] = Field(
         default=None, validation_alias="reconciliation_json",
@@ -79,6 +106,11 @@ class Job(ApiModel):
     @field_validator("manual_totals", mode="before")
     @classmethod
     def _parse_manual_totals(cls, v):
+        return json.loads(v) if isinstance(v, str) else (v or {})
+
+    @field_validator("column_fills", mode="before")
+    @classmethod
+    def _parse_column_fills(cls, v):
         return json.loads(v) if isinstance(v, str) else (v or {})
 
     @field_validator("reconciliation", mode="before")
@@ -108,7 +140,19 @@ class JobOutput(ApiModel):
 
 
 class JobPatch(InputModel):
-    payment_id: str = Field(min_length=1)
+    """Send payment_id, column_fills, or both."""
+
+    payment_id: Optional[str] = Field(default=None, min_length=1, description="The job's Salesforce Payment ID.")
+    column_fills: Optional[UploadColumnFills] = Field(
+        default=None, description="Replaces all of the job's fill values. The outputs already written keep "
+                                  "theirs: generate a new version (POST /jobs/{job_id}/outputs) to apply them.",
+    )
+
+    @model_validator(mode="after")
+    def _something_to_change(self):
+        if self.payment_id is None and self.column_fills is None:
+            raise ValueError("Send payment_id or column_fills.")
+        return self
 
 
 class JobException(ApiModel):
@@ -178,6 +222,11 @@ class JobPreview(ApiModel):
     """The four tabs of the exported workbook, as rows."""
 
     upload: list[UploadSheetRow]
+    upload_blanks: dict[str, int] = Field(
+        default_factory=dict,
+        description="Per fillable Upload column (field name): how many of its cells are blank before the job's "
+                    "fill values (Job.column_fills) are applied. The upload rows above have them applied.",
+    )
     validation: list[ValidationSheetRow]
     unmatched: list[UnmatchedSheetRow]
     jde_mapping: list[JdeMappingSheetRow]

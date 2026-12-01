@@ -5,6 +5,7 @@ suppliers/members/files (tests/fixtures.py) run through the real pipeline.
 
 import pytest
 
+from core import member_search
 from engine.db import init_db
 from engine.processor import process_job
 
@@ -12,6 +13,15 @@ from .fixtures import (  # noqa: F401  (re-exported for test modules)
     COLUMN_MAP, FILE_NAME, FILE_ROWS, SUPPLIER_NAME,
     create_job_row, make_members, make_supplier, write_supplier_file,
 )
+
+
+@pytest.fixture(autouse=True)
+def fresh_member_search(monkeypatch):
+    """No index carried between tests, and every search re-checks the table (tests write to it directly)."""
+    monkeypatch.setattr(member_search, "RECHECK_SECONDS", 0)
+    member_search.clear()
+    yield
+    member_search.clear()
 
 
 @pytest.fixture

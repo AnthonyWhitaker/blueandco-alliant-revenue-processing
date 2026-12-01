@@ -31,7 +31,7 @@ test('upload → review → export: the main revenue path', async ({ page }) => 
   await page.getByRole('link', { name: /Review page/ }).click();
   const card = page.getByRole('article', { name: 'Zyxw Qvbn Clinic' });
   await expect(card).toBeVisible();
-  await card.getByRole('button', { name: /None of these/ }).click();
+  // No member comes close to this name, so the card opens straight on the new-facility form.
   await card.getByLabel(/Premier\/Alliant entity code/).fill('EC900');
   await card.getByRole('button', { name: /Create facility/ }).click();
   await expect(card.getByText('New facility created for this customer')).toBeVisible();
@@ -50,6 +50,17 @@ test('upload → review → export: the main revenue path', async ({ page }) => 
   await expect(outputs.getByRole('button', { name: /^Download / })).toHaveCount(2);
   await page.getByRole('button', { name: 'Generate new version' }).click();
   await expect(outputs.getByRole('button', { name: /^Download / })).toHaveCount(4);
+  // Date Received is blank in all three rows: fill it in for the whole column. Saving writes a
+  // third version, and the preview shows the value.
+  const fills = page.getByRole('form', { name: 'Fill in empty columns' });
+  await expect(fills.getByText('Blank in all 3 rows.').first()).toBeVisible();
+  await fills.getByRole('button', { name: 'Use 2025-07-02' }).click();
+  await fills.getByLabel('Comments').fill('Filled in on export');
+  await fills.getByRole('button', { name: 'Save and write new version' }).click();
+  await expect(outputs.getByRole('button', { name: /^Download / })).toHaveCount(6);
+  const uploadPreview = page.getByRole('table', { name: 'Upload tab preview' });
+  await expect(uploadPreview.getByRole('cell', { name: '2025-07-02' })).toHaveCount(3);
+  await expect(uploadPreview.getByRole('cell', { name: 'Filled in on export' })).toHaveCount(3);
   const download = page.waitForEvent('download');
   await outputs
     .getByRole('button', { name: /^Download .* Processed / })
