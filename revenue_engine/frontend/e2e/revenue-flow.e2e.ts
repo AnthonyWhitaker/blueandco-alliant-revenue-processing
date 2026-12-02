@@ -96,6 +96,8 @@ test('Tier C: the rule being edited is in the URL and survives a reload (F13)', 
   page,
 }) => {
   await page.goto('/admin/tier-c');
+  await page.getByRole('combobox', { name: 'Supplier' }).click();
+  await page.getByRole('option', { name: 'Pivot Demo' }).click();
   await expect(page).toHaveURL(/supplier=\d+/);
   await page.getByRole('button', { name: 'Edit extraction rule Gross' }).click();
   await expect(page).toHaveURL(/extractionRule=\d+/);

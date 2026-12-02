@@ -23,7 +23,7 @@ ArtifactType = Literal["salesforce_upload", "exception_report", "validation_repo
 SupplierPaymentIdSource = Literal["ledger", "manual", "column"]
 JobPaymentIdSource = Literal["ledger_auto", "manual", "column", "not_found"]
 ExtractionMethod = Literal[
-    "named_cell", "label_lookup", "label_range_sum", "column_sum", "formula", "manual_entry",
+    "named_cell", "label_lookup", "label_range_sum", "column_sum", "header_column_sum", "formula", "manual_entry",
 ]
 LabelMatchMode = Literal["exact", "contains", "startswith", "fuzzy"]
 RangeAxis = Literal["column", "row"]

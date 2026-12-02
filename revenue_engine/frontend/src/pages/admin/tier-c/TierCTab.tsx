@@ -182,6 +182,10 @@ function SupplierRules({ supplierId, meta }: { supplierId: number; meta: Meta })
                     case 'label_lookup':
                     case 'label_range_sum':
                       return `“${formatText(r.label_text)}” (${formatText(r.label_match_mode)})`;
+                    case 'header_column_sum':
+                      return r.row_filter_text
+                        ? `Column “${formatText(r.label_text)}”, rows mentioning “${r.row_filter_text}”`
+                        : `Column “${formatText(r.label_text)}”, every row`;
                     case 'column_sum':
                       return `Column ${r.column_letter ?? String(r.column_index ?? '—')}, below row ${String(r.header_row ?? 0)}`;
                     case 'formula':

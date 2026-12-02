@@ -94,6 +94,10 @@ CREATE TABLE IF NOT EXISTS supplier_extraction_rule (
     -- 'label_range_sum'  : find a labeled column/row, sum numeric cells along it
     --                      until a blank or stop_label_text is hit
     -- 'column_sum'       : sum a fixed column (by index or letter) across all data rows
+    -- 'header_column_sum': find the column whose header is label_text (anywhere on the sheet) and
+    --                      sum the amounts under it; with row_filter_text, only the records that
+    --                      contain that text (a record is a row with an amount plus the rows
+    --                      below it that have none, e.g. a bank deposit and its description line)
     -- 'formula'          : simple +/-/* arithmetic referencing other rule_names
     --                      already extracted this run (e.g. "Gross - Fees Withheld")
     -- 'manual_entry'     : no automated parsing — a human enters the confirmed
@@ -111,6 +115,7 @@ CREATE TABLE IF NOT EXISTS supplier_extraction_rule (
     column_letter           TEXT,                    -- alt spec for 'column_sum', e.g. "F"
     header_row              INTEGER DEFAULT 0,       -- for 'column_sum'
     stop_label_text         TEXT,                    -- optional boundary for 'label_range_sum'
+    row_filter_text         TEXT,                    -- optional, for 'header_column_sum': only records containing it
     formula_expression      TEXT,                    -- for 'formula', e.g. "Gross - Fees Withheld"
     is_sales_amount         INTEGER NOT NULL DEFAULT 0, -- 1 = feeds volume instead of fee_amount
     sort_order              INTEGER NOT NULL DEFAULT 0,

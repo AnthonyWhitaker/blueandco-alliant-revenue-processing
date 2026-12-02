@@ -13,8 +13,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core import tier_c  # noqa: E402
+from core import column_maps, suppliers, tier_c  # noqa: E402
 from engine.db import init_db  # noqa: E402
+from engine.member_loader import create_member  # noqa: E402
+from models.column_maps import ColumnMappingInput  # noqa: E402
+from models.suppliers import SupplierInput  # noqa: E402
+from scripts import make_layout_samples  # noqa: E402
 from models.tier_c import AllocationRuleInput, ExtractionRuleInput  # noqa: E402
 from tests.fixtures import COLUMN_MAP, FILE_NAME, make_members, make_supplier, write_supplier_file  # noqa: E402
 
@@ -43,6 +47,24 @@ tier_c.save_extraction_rule(conn, pivot, ExtractionRuleInput(
 tier_c.save_allocation_rule(conn, pivot, AllocationRuleInput(
     extraction_rule_name="Gross", member_id=members["general"], allocation_type="percent", allocation_value=60,
 ))
+
+# Layouts that are not a plain header-plus-rows sheet (scripts/make_layout_samples.py, all fake):
+# a bank deposit supplier whose rule the test finishes in the Admin form, and a report-style sheet.
+layout_files = make_layout_samples.write_all(out)
+prairie = create_member(conn, "Prairie Wind Pain Clinic", premier_entity_code="EC701", city="Elk Grove",
+                        state="OK", zip_code="73000")
+create_member(conn, "City of Maplewood EMS", premier_entity_code="EC700", city="Maplewood", state="FL",
+              zip_code="33000")
+bank = suppliers.create_supplier(conn, SupplierInput(
+    name="Northwind Dental", job_type="pivot_allocation", requires_manual_confirmation=True)).id
+tier_c.save_extraction_rule(conn, bank, ExtractionRuleInput(
+    extraction_method="header_column_sum", rule_name="Deposit", label_text="Amount"))
+tier_c.save_allocation_rule(conn, bank, AllocationRuleInput(
+    extraction_rule_name="Deposit", member_id=prairie, allocation_type="percent", allocation_value=100))
+report = suppliers.create_supplier(conn, SupplierInput(
+    name="Lakeshore Fire Supply", fee_rate=0.03, skip_rows_where_col_null="Customer ID")).id
+for source, canonical in (("Customer ID", "jde_number"), ("Name", "customer_name"), ("Extension", "sales_amount")):
+    column_maps.save_mapping(conn, report, ColumnMappingInput(source_column=source, canonical_field=canonical))
 
 write_supplier_file(out / FILE_NAME)
 print(f"seeded {out}")

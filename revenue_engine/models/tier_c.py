@@ -30,6 +30,7 @@ class ExtractionRule(ApiModel):
     column_letter: Optional[str]
     header_row: Optional[int]
     stop_label_text: Optional[str]
+    row_filter_text: Optional[str] = None
     formula_expression: Optional[str]
     is_sales_amount: bool
     sort_order: int
@@ -55,6 +56,11 @@ class ExtractionRuleInput(InputModel):
     column_index: Optional[int] = Field(default=None, ge=0, validate_default=True)
     header_row: int = Field(default=0, ge=0)
     stop_label_text: Optional[str] = None
+    row_filter_text: Optional[str] = Field(
+        default=None,
+        description="header_column_sum: only records containing this text (any case) are summed. A record is a "
+                    "row with an amount plus the rows below it that have none (a bank deposit and its description).",
+    )
     formula_expression: Optional[str] = Field(default=None, validate_default=True)
     is_sales_amount: bool = False
     sort_order: int = 0
@@ -71,6 +77,8 @@ class ExtractionRuleInput(InputModel):
     def _label_required(cls, v: Optional[str], info: ValidationInfo) -> Optional[str]:
         if _method(info) in ("label_lookup", "label_range_sum") and not v:
             raise ValueError("Label Text is required for this method.")
+        if _method(info) == "header_column_sum" and not v:
+            raise ValueError("Column Header is required for header_column_sum.")
         return v
 
     @field_validator("column_index")

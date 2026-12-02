@@ -29,7 +29,7 @@ _EXTRACTION_COLS = [
     "supplier_profile_id", "rule_name", "sheet_name", "extraction_method",
     "cell_address", "label_text", "label_match_mode", "label_match_threshold",
     "value_row_offset", "value_col_offset", "range_axis", "column_index",
-    "column_letter", "header_row", "stop_label_text", "formula_expression",
+    "column_letter", "header_row", "stop_label_text", "row_filter_text", "formula_expression",
     "is_sales_amount", "sort_order",
 ]
 _ALLOCATION_COLS = [
@@ -81,7 +81,7 @@ def _extraction_values(supplier_id: int, d: ExtractionRuleInput) -> list:
         d.sheet_name or None,
         m,
         d.cell_address if m == "named_cell" else None,
-        d.label_text if is_label else None,
+        d.label_text if is_label or m == "header_column_sum" else None,
         d.label_match_mode if is_label else None,
         d.label_match_threshold if is_label and d.label_match_mode == "fuzzy" else 90,
         d.value_row_offset if m == "label_lookup" else 1,
@@ -91,6 +91,7 @@ def _extraction_values(supplier_id: int, d: ExtractionRuleInput) -> list:
         d.column_letter.upper() if m == "column_sum" and d.column_letter else None,
         d.header_row if m == "column_sum" else 0,
         (d.stop_label_text or None) if m == "label_range_sum" else None,
+        (d.row_filter_text or None) if m == "header_column_sum" else None,
         d.formula_expression if m == "formula" else None,
         int(d.is_sales_amount),
         d.sort_order,

@@ -948,6 +948,7 @@ export interface components {
         | 'label_lookup'
         | 'label_range_sum'
         | 'column_sum'
+        | 'header_column_sum'
         | 'formula'
         | 'manual_entry';
       /** Cell Address */
@@ -972,6 +973,8 @@ export interface components {
       header_row: number | null;
       /** Stop Label Text */
       stop_label_text: string | null;
+      /** Row Filter Text */
+      row_filter_text?: string | null;
       /** Formula Expression */
       formula_expression: string | null;
       /** Is Sales Amount */
@@ -990,6 +993,7 @@ export interface components {
         | 'label_lookup'
         | 'label_range_sum'
         | 'column_sum'
+        | 'header_column_sum'
         | 'formula'
         | 'manual_entry';
       /** Rule Name */
@@ -1038,6 +1042,11 @@ export interface components {
       header_row?: number;
       /** Stop Label Text */
       stop_label_text?: string | null;
+      /**
+       * Row Filter Text
+       * @description header_column_sum: only records containing this text (any case) are summed. A record is a row with an amount plus the rows below it that have none (a bank deposit and its description).
+       */
+      row_filter_text?: string | null;
       /** Formula Expression */
       formula_expression?: string | null;
       /**
@@ -1476,6 +1485,7 @@ export interface components {
         | 'label_lookup'
         | 'label_range_sum'
         | 'column_sum'
+        | 'header_column_sum'
         | 'formula'
         | 'manual_entry'
       )[];

@@ -210,6 +210,14 @@ Matched JDE numbers are **persisted to the database** (`jde_member_history`), so
 4. Upload a sample file to **auto-infer column mappings**, then review and save
 5. For a pivot/aggregate workpaper (job type `pivot_allocation`), set up its rules in **Admin › Tier C Rules**
 
+### Layouts that are not a plain header-plus-rows sheet
+
+Fake examples of each are in `samples/layouts/` (`python scripts/make_layout_samples.py` rewrites them).
+
+- **Report-style sheet** (title rows above the table, totals and a fee percentage below it; `Lakeshore Fire Supply … Ledger.xlsx`). The header row is found automatically: if the supplier's header row setting doesn't hold the mapped columns, the first 50 rows are searched for the row that does, and the job notes which row was used. "Auto-infer column mappings" looks for the header row the same way. Set **Skip rows where column is blank** to the ID column so the total lines under the table are left out, and the supplier's **fee rate** (e.g. 0.03) when the file has sales but no fee per row. The rate printed in the file is not read. Rows without a date are earned in the first month of the run's timeframe.
+- **Wide item-level detail** (`Brightwell Labs … Ledger.xlsx`). An ordinary row-level file: map the columns, the lines roll up per facility and month. Wrapped headers (line breaks inside the header cell) match the same mapping.
+- **Bank deposit files** (`Northwind Dental … Ledger.csv`, one ACH credit; `Bank Transaction Search ….xlsx`, two rows per deposit and several payors). They have no facilities, so the supplier is a `pivot_allocation` (Tier C) supplier: add an extraction rule with method `header_column_sum`, **Column header** `Amount` and **Only rows mentioning** the payor name as the bank writes it (e.g. `NORTHWIND DENTAL`), then allocation rules for who receives the money. A row's description line counts as part of the row. A file that never mentions the payor books nothing and logs an error on the job. CSV files work for Tier C suppliers too.
+
 ### Via config (`engine/supplier_presets.py`)
 
 A supplier is a profile plus a column map. Add a dict like `MEDLINE` to `engine/supplier_presets.py` and run `scripts/seed_admin_fee_suppliers.py` (part of `make seed`). Relevant profile settings:
@@ -373,7 +381,8 @@ a different job type, added generically (no per-supplier code):
 - `supplier_extraction_rule` — declares *where* the total(s) live in the
   workpaper: `named_cell`, `label_lookup` (fuzzy/exact label search + row/col
   offset), `label_range_sum` (sum a column/row until blank or a stop label),
-  `column_sum`, `formula` (whitelisted arithmetic over other rules' results),
+  `column_sum`, `header_column_sum` (sum the column under a header found by its text, optionally only
+  the rows mentioning a text: bank deposit files), `formula` (whitelisted arithmetic over other rules' results),
   or `manual_entry` as a documented fallback for one-off layouts.
 - `supplier_allocation_rule` — declares *who* gets the money: `percent`,
   `fixed_amount`, or `remainder`, against the existing `member` table.

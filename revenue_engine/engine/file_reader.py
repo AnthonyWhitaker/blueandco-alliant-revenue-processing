@@ -7,11 +7,14 @@ field names using the supplier's column map from the database.
 Handles:
 - Column name normalization (case, whitespace)
 - Multiple possible column names for the same field (via supplier_column_map)
-- Header row offset (some suppliers put data on row 2+)
+- Header row offset (some suppliers put data on row 2+), found automatically when
+  the configured row doesn't hold the mapped columns (report-style sheets with
+  title rows above the table)
 - Sheet name selection
 - Summary row stripping (rows where a required column is NaN)
 """
 
+import csv
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -48,8 +51,80 @@ def read_raw_grid(file_path: str, sheet_name: Optional[str] = None) -> pd.DataFr
     (row index, column index). Used by pivot_extractor.py for Tier C
     aggregate/pivot workpapers, where headers/labels can be anywhere on the
     sheet rather than a fixed header row.
+
+    A CSV file (bank exports) is one grid of text cells; blank cells are None.
     """
+    if Path(file_path).suffix.lower() == ".csv":
+        rows = _csv_rows(file_path)
+        width = max((len(r) for r in rows), default=0)
+        return pd.DataFrame([[(c if c.strip() else None) for c in r] + [None] * (width - len(r)) for r in rows],
+                            dtype=object)
     return pd.read_excel(file_path, sheet_name=sheet_name or 0, header=None)
+
+
+def _csv_rows(file_path: str, limit: Optional[int] = None) -> list[list[str]]:
+    """Rows of a CSV as lists of text, tolerant of a byte-order mark and of rows of different lengths."""
+    rows: list[list[str]] = []
+    with open(file_path, newline="", encoding="utf-8-sig", errors="replace") as f:
+        for row in csv.reader(f):
+            rows.append(row)
+            if limit is not None and len(rows) >= limit:
+                break
+    return rows
+
+
+# How far down a sheet the table's header row is looked for.
+HEADER_SCAN_ROWS = 50
+
+
+def peek_rows(file_path: str, sheet_name: Union[str, int] = 0, limit: int = HEADER_SCAN_ROWS) -> list[list]:
+    """The first *limit* rows of a sheet as lists of cell values (None for blank), with no header handling."""
+    suffix = Path(file_path).suffix.lower()
+    if suffix == ".csv":
+        return [[(c if c.strip() else None) for c in r] for r in _csv_rows(file_path, limit)]
+    if suffix == ".xls":
+        grid = pd.read_excel(file_path, sheet_name=sheet_name, header=None, nrows=limit, dtype=object)
+        return [[None if pd.isna(v) else v for v in row] for row in grid.itertuples(index=False, name=None)]
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        ws = wb.worksheets[sheet_name] if isinstance(sheet_name, int) else wb[sheet_name]
+        return [list(row) for row in ws.iter_rows(min_row=1, max_row=limit, values_only=True)]
+    finally:
+        wb.close()
+
+
+def _mapped_fields(row: list, col_map: dict[str, str], patterns: list[tuple[str, str]]) -> set[str]:
+    """Canonical fields the supplier's column map finds among a row's cells, were it the header row."""
+    found: set[str] = set()
+    for cell in row:
+        if cell is None:
+            continue
+        norm = _normalize_col(_cell_text(cell))
+        if norm in col_map:
+            found.add(col_map[norm])
+            continue
+        for substring, canonical in patterns:
+            if substring in norm:
+                found.add(canonical)
+                break
+    return found
+
+
+def find_header_row(
+    rows: list[list], configured: int, col_map: dict[str, str], patterns: list[tuple[str, str]],
+) -> int:
+    """
+    The 0-based row that holds the table's column headers: the configured row unless another
+    of *rows* holds more of the supplier's mapped columns. Report-style sheets put titles,
+    dates and totals above the table, and how many can change from one file to the next.
+    """
+    scores = [len(_mapped_fields(row, col_map, patterns)) for row in rows]
+    configured_score = scores[configured] if configured < len(scores) else 0
+    best = max(scores, default=0)
+    # One matching cell is not enough to move the header: a title can contain a mapped word.
+    if best > configured_score and best >= min(2, len(set(col_map.values()) | {c for _, c in patterns})):
+        return scores.index(best)
+    return configured
 
 
 _PATTERN_PREFIX = "contains:"
@@ -230,6 +305,22 @@ def read_supplier_file_detailed(
     max_read_columns = supplier_profile.get("max_read_columns")
 
     warnings: list[str] = []
+    col_map = load_supplier_column_map(conn, supplier_id)
+    col_map_patterns = load_supplier_column_map_patterns(conn, supplier_id)
+
+    # The table may start lower than the supplier's header row setting (titles above it).
+    if path.suffix.lower() in (".xlsx", ".xlsm", ".xls", ".csv"):
+        try:
+            top_rows = peek_rows(file_path, sheet_name)
+        except Exception:
+            top_rows = []      # unreadable: the read below reports why
+        found_row = find_header_row(top_rows, header_row, col_map, col_map_patterns)
+        if found_row != header_row:
+            warnings.append(
+                f"Column headers found on row {found_row + 1} of the sheet, not row {header_row + 1} "
+                f"(the supplier's header row setting); read from row {found_row + 1}."
+            )
+            header_row = found_row
 
     # Build read kwargs
     read_kwargs = dict(sheet_name=sheet_name, header=header_row, dtype=str)
@@ -291,10 +382,6 @@ def read_supplier_file_detailed(
             dropped = df[~keep]
             df = df[keep]
 
-    # Build column map
-    col_map = load_supplier_column_map(conn, supplier_id)
-    col_map_patterns = load_supplier_column_map_patterns(conn, supplier_id)
-
     # Map raw columns → canonical names. Exact matches take priority; if a
     # raw column isn't an exact match, fall back to "contains:" pattern
     # rules (e.g. Labcorp's fee column name embeds the quarter/year and
@@ -342,6 +429,13 @@ def read_supplier_file_detailed(
     if not any(f in found_canonical for f in REQUIRED_IDENTITY_FIELDS_ANY):
         missing_required.append(
             f"one of {REQUIRED_IDENTITY_FIELDS_ANY} (customer identity)"
+        )
+    if (CANONICAL_FEE_AMOUNT in missing_required and CANONICAL_SALES_AMOUNT in found_canonical
+            and len(missing_required) == 1):
+        raise ValueError(
+            "The file has a sales column but no fee column, and the supplier has no fee rate. Set the "
+            "supplier's fee rate (Admin > Suppliers, e.g. 0.03 for 3%) so the fee is worked out from sales, "
+            f"or map the file's fee column. File columns: {[c for c in df.columns if c != SOURCE_ROW_COL]}"
         )
     if missing_required:
         raise ValueError(
@@ -417,11 +511,12 @@ def infer_column_map(
         CANONICAL_PROCESS_DATE:  ["process date", "process_date", "date", "transaction date", "period",
                                   "invoice date", "sale date", "earned period"],
         CANONICAL_CITY:          ["city", "billing city"],
-        CANONICAL_STATE:         ["state", "billing state", "province"],
+        CANONICAL_STATE:         ["state", "st", "billing state", "province"],
         CANONICAL_ZIP:           ["zip", "zip code", "postal", "postal code"],
         CANONICAL_ADDRESS:       ["address", "address line", "street"],
         CANONICAL_SALES_AMOUNT:  ["rebate", "rebate sales", "net sales", "sales", "volume", "rebate net sales",
-                                  "extended price", "extended price amount", "total sales dollars", "sales volume"],
+                                  "extended price", "extended price amount", "total sales dollars", "sales volume",
+                                  "extension", "extended sales"],
         CANONICAL_FEE_AMOUNT:    ["fee", "admin fee", "revenue", "amount", "rebate amount",
                                   "fee amount", "gpo fee amount", "admin fee amount", "administration fee amount"],
         CANONICAL_PRODUCT_LINE:  ["product", "product line", "product line desc", "category",
@@ -458,3 +553,25 @@ def infer_column_map(
     # Keep the file's column order.
     order = {str(c): i for i, c in enumerate(df.columns)}
     return dict(sorted(suggestions.items(), key=lambda kv: order[kv[0]]))
+
+
+def infer_column_map_from_file(
+    file_path: str, supplier_profile_id: int, conn: object, sheet_name: Union[str, int] = 0,
+) -> tuple[dict[str, str], int]:
+    """
+    infer_column_map for a sample file whose header row isn't known: every one of the
+    first HEADER_SCAN_ROWS rows is tried as the header and the one with the most
+    recognised columns wins (the first of them on a tie).
+
+    Returns (suggestions, 0-based header row).
+    """
+    best: tuple[dict[str, str], int] = ({}, 0)
+    for index, row in enumerate(peek_rows(file_path, sheet_name)):
+        # Only text cells can be headers; a row of amounts or dates suggests nothing.
+        headers = [str(c) for c in row if isinstance(c, str) and c.strip()]
+        if not headers:
+            continue
+        suggestions = infer_column_map(pd.DataFrame(columns=list(dict.fromkeys(headers))), supplier_profile_id, conn)
+        if len(suggestions) > len(best[0]):
+            best = (suggestions, index)
+    return best

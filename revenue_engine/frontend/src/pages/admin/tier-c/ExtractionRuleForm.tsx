@@ -43,6 +43,7 @@ const schema = z
       'label_lookup',
       'label_range_sum',
       'column_sum',
+      'header_column_sum',
       'formula',
       'manual_entry',
     ]),
@@ -54,6 +55,7 @@ const schema = z
     value_col_offset: int('Enter a whole number'),
     range_axis: z.enum(['column', 'row']),
     stop_label_text: z.string(),
+    row_filter_text: z.string(),
     column_spec: z.enum(['index', 'letter']),
     column_index: int('Enter a column index').min(0, 'Must be 0 or more'),
     column_letter: z.string(),
@@ -74,6 +76,9 @@ const schema = z
       case 'label_lookup':
       case 'label_range_sum':
         if (!v.label_text.trim()) need('label_text', 'Label Text is required for this method.');
+        break;
+      case 'header_column_sum':
+        if (!v.label_text.trim()) need('label_text', 'Enter the column header, e.g. Amount');
         break;
       case 'column_sum':
         if (v.column_spec === 'letter' && !/^[A-Za-z]{1,3}$/.test(v.column_letter.trim())) {
@@ -105,6 +110,7 @@ function initialValues(rule: Rule | null): Values {
     value_col_offset: rule?.value_col_offset ?? 0,
     range_axis: rule?.range_axis ?? 'column',
     stop_label_text: rule?.stop_label_text ?? '',
+    row_filter_text: rule?.row_filter_text ?? '',
     column_spec: rule?.column_letter ? 'letter' : 'index',
     column_index: rule?.column_index ?? 0,
     column_letter: rule?.column_letter ?? '',
@@ -145,6 +151,12 @@ function toInput(v: Values): RuleInput {
         ...label,
         range_axis: v.range_axis,
         stop_label_text: blankToNull(v.stop_label_text),
+      };
+    case 'header_column_sum':
+      return {
+        ...base,
+        label_text: v.label_text.trim(),
+        row_filter_text: blankToNull(v.row_filter_text),
       };
     case 'column_sum':
       return {
@@ -339,6 +351,30 @@ export function ExtractionRuleForm({
               {...form.getInputProps('stop_label_text')}
             />
           </SimpleGrid>
+        )}
+
+        {method === 'header_column_sum' && (
+          <Stack gap="xs">
+            <Text size="xs" c="dimmed">
+              For bank deposit files and other lists. Finds the column by its header, wherever the
+              header row is, and adds up the amounts under it. Works for Excel and CSV files.
+            </Text>
+            <SimpleGrid cols={{ base: 1, sm: 2 }}>
+              <TextInput
+                label="Column header"
+                withAsterisk
+                placeholder="Amount"
+                description="The header text of the column to add up."
+                {...form.getInputProps('label_text')}
+              />
+              <TextInput
+                label="Only rows mentioning"
+                placeholder="e.g. the payor name in the bank description"
+                description="Optional. Only rows containing this text are added up; a line under a row (the bank's description) counts as part of it. Leave blank to add up every row."
+                {...form.getInputProps('row_filter_text')}
+              />
+            </SimpleGrid>
+          </Stack>
         )}
 
         {method === 'column_sum' && (

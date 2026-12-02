@@ -18,9 +18,10 @@ import pandas as pd
 
 from .constants import (
     EXTRACT_NAMED_CELL, EXTRACT_LABEL_LOOKUP, EXTRACT_LABEL_RANGE_SUM,
-    EXTRACT_COLUMN_SUM, EXTRACT_FORMULA, EXTRACT_MANUAL_ENTRY,
+    EXTRACT_COLUMN_SUM, EXTRACT_FORMULA, EXTRACT_HEADER_COLUMN_SUM, EXTRACT_MANUAL_ENTRY,
 )
 from .file_reader import read_raw_grid
+from .normalizer import parse_amount
 
 
 class ExtractionError(Exception):
@@ -175,6 +176,55 @@ def _extract_column_sum(grid: pd.DataFrame, rule: dict) -> float:
     return float(numeric.sum(skipna=True))
 
 
+def _same_text(a, b) -> bool:
+    return " ".join(str(a).split()).casefold() == " ".join(str(b).split()).casefold()
+
+
+def _extract_header_column_sum(grid: pd.DataFrame, rule: dict) -> float:
+    """
+    Sum the amounts under the column whose header is rule['label_text'], wherever the header
+    row is. With rule['row_filter_text'], only records that contain that text (any case) count.
+
+    A record is a row with an amount in the column plus the rows below it that have none:
+    a bank deposit's values and, in the "Transaction Search Results" layout, the description
+    line under them. So a file listing several payors' deposits gives one supplier's total.
+    """
+    header = rule["label_text"]
+    hits = [(r, c) for r in range(grid.shape[0]) for c in range(grid.shape[1])
+            if not pd.isna(grid.iat[r, c]) and _same_text(grid.iat[r, c], header)]
+    if not hits:
+        raise ExtractionError(f"No column headed {header!r} on the sheet")
+    header_r, col = hits[0]
+    if any(c != col for _, c in hits[1:]):        # the same header repeated down one column is fine
+        raise ExtractionError(f"{header!r} heads more than one column: {hits} — ambiguous")
+
+    # (amount, text of the record's cells)
+    records: list[tuple[float, list[str]]] = []
+    for r in range(header_r + 1, grid.shape[0]):
+        cells = [grid.iat[r, c] for c in range(grid.shape[1])]
+        texts = [str(v) for v in cells if not pd.isna(v)]
+        raw = cells[col]
+        amount = None if pd.isna(raw) or isinstance(raw, bool) else parse_amount(raw)
+        if amount is not None:
+            records.append((amount, texts))
+        elif records:
+            records[-1][1].extend(texts)
+    if not records:
+        raise ExtractionError(f"No amounts under {header!r}")
+
+    wanted = " ".join(str(rule.get("row_filter_text") or "").split()).casefold()
+    if not wanted:
+        return float(sum(amount for amount, _ in records))
+    matching = [amount for amount, texts in records
+                if wanted in " ".join(" ".join(texts).split()).casefold()]
+    if not matching:
+        raise ExtractionError(
+            f"None of the {len(records)} row(s) under {header!r} mention {rule['row_filter_text']!r}: "
+            "nothing in this file is for this supplier"
+        )
+    return float(sum(matching))
+
+
 def _extract_formula(rule: dict, values_so_far: dict[str, float]) -> float:
     expr = rule["formula_expression"]
     # Whitelisted grammar only: rule names, +, -, *, /, parentheses, numbers.
@@ -248,6 +298,8 @@ def extract_totals(
                 value = _extract_label_range_sum(grid, rule)
             elif method == EXTRACT_COLUMN_SUM:
                 value = _extract_column_sum(grid, rule)
+            elif method == EXTRACT_HEADER_COLUMN_SUM:
+                value = _extract_header_column_sum(grid, rule)
             else:
                 raise ExtractionError(f"Unknown extraction_method: {method!r}")
 
