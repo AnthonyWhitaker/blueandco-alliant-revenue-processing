@@ -1,0 +1,2 @@
+AsOfDate,BankId,AccountNumber,AccountName,BaiControl,Currency,Transaction,Reference,Amount,Description
+10/29/2026,'000000000,4620000000,EXAMPLE PURCHASING LLC,145,USD,ACH Credits,'26300000000917,344.36,ACH CREDIT RECEIVED - Cust ID: 82000000 Desc: EDI PAYMTS Comp Name: NORTHWIND DENTAL INC Comp ID: 1000000003 SEC: CTX Cust Name: EXAMPLE PURCHASI Date: 10-29-26 Time: 05:50 AM Addenda: See EDI Report

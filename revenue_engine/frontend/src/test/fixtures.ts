@@ -23,6 +23,7 @@ export const meta: Schemas['Meta'] = {
     'named_cell',
     'label_lookup',
     'label_range_sum',
+    'header_column_sum',
     'column_sum',
     'formula',
     'manual_entry',

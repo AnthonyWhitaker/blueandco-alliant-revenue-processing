@@ -2,10 +2,8 @@
 
 from pathlib import Path
 
-import pandas as pd
-
 from engine.db import execute_insert_or_replace
-from engine.file_reader import infer_column_map
+from engine.file_reader import infer_column_map_from_file
 from models.column_maps import ColumnMapping, ColumnMappingInput, InferredMapping, InferredMappingInput
 
 from .errors import InvalidInputError
@@ -48,21 +46,16 @@ def save_inferred_mappings(conn, supplier_id: int, mappings: list[InferredMappin
 
 
 def infer_from_sample(conn, supplier_id: int, file_path: str) -> list[InferredMapping]:
-    """Suggest mappings from the header row of a sample file. Nothing is saved."""
-    get_supplier(conn, supplier_id)
+    """Suggest mappings from the header row of a sample file, wherever on the sheet it is. Nothing is saved."""
+    supplier = get_supplier(conn, supplier_id)
     suffix = Path(file_path).suffix.lower()
+    if suffix not in (".xlsx", ".xls", ".xlsm", ".csv"):
+        raise InvalidInputError(f"Unsupported sample file type '{suffix}'.")
     try:
-        if suffix in (".xlsx", ".xls", ".xlsm"):
-            df = pd.read_excel(file_path, nrows=5)
-        elif suffix == ".csv":
-            df = pd.read_csv(file_path, nrows=5)
-        else:
-            raise InvalidInputError(f"Unsupported sample file type '{suffix}'.")
-    except InvalidInputError:
-        raise
+        # The header row is looked for: report-style sheets have titles above the table.
+        suggestions, _ = infer_column_map_from_file(file_path, supplier_id, conn, supplier.sheet_name or 0)
     except Exception as e:
         raise InvalidInputError(f"Could not read the sample file: {e}") from e
-    suggestions = infer_column_map(df, supplier_id, conn)
     return [InferredMapping(source_column=src, canonical_field=canon) for src, canon in suggestions.items()]
 
 

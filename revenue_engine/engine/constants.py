@@ -136,6 +136,9 @@ EXTRACT_NAMED_CELL      = "named_cell"
 EXTRACT_LABEL_LOOKUP    = "label_lookup"
 EXTRACT_LABEL_RANGE_SUM = "label_range_sum"
 EXTRACT_COLUMN_SUM      = "column_sum"
+# Sum the column under a header found by its text, optionally only the records that mention a text
+# (bank deposit exports: the Amount column, for the deposits naming the supplier).
+EXTRACT_HEADER_COLUMN_SUM = "header_column_sum"
 EXTRACT_FORMULA         = "formula"
 EXTRACT_MANUAL_ENTRY    = "manual_entry"
 

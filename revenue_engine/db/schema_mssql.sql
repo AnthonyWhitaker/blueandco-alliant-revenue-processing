@@ -150,7 +150,7 @@ BEGIN
         sheet_name              NVARCHAR(500),
         extraction_method       NVARCHAR(50) NOT NULL,
         -- 'named_cell' | 'label_lookup' | 'label_range_sum' | 'column_sum' |
-        -- 'formula' | 'manual_entry' — see schema.sql for full method docs
+        -- 'header_column_sum' | 'formula' | 'manual_entry' — see schema.sql for full method docs
         cell_address            NVARCHAR(50),
         label_text              NVARCHAR(500),
         label_match_mode        NVARCHAR(50) DEFAULT 'exact',
@@ -162,6 +162,7 @@ BEGIN
         column_letter           NVARCHAR(10),
         header_row              INT DEFAULT 0,
         stop_label_text         NVARCHAR(500),
+        row_filter_text         NVARCHAR(500),
         formula_expression      NVARCHAR(MAX),
         is_sales_amount         INT NOT NULL DEFAULT 0,
         sort_order              INT NOT NULL DEFAULT 0,

@@ -3600,6 +3600,7 @@
               "label_lookup",
               "label_range_sum",
               "column_sum",
+              "header_column_sum",
               "formula",
               "manual_entry"
             ],
@@ -3736,6 +3737,17 @@
             ],
             "title": "Stop Label Text"
           },
+          "row_filter_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Filter Text"
+          },
           "formula_expression": {
             "anyOf": [
               {
@@ -3789,6 +3801,7 @@
               "label_lookup",
               "label_range_sum",
               "column_sum",
+              "header_column_sum",
               "formula",
               "manual_entry"
             ],
@@ -3909,6 +3922,18 @@
               }
             ],
             "title": "Stop Label Text"
+          },
+          "row_filter_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Filter Text",
+            "description": "header_column_sum: only records containing this text (any case) are summed. A record is a row with an amount plus the rows below it that have none (a bank deposit and its description)."
           },
           "formula_expression": {
             "anyOf": [
@@ -5138,6 +5163,7 @@
                 "label_lookup",
                 "label_range_sum",
                 "column_sum",
+                "header_column_sum",
                 "formula",
                 "manual_entry"
               ]

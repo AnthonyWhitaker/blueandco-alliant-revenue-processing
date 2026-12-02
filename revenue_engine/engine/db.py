@@ -205,6 +205,7 @@ def init_db(db_path: Optional[str] = None):
     _safe_add_column(conn, "member_review_item", "candidates_json", long_text)
     _safe_add_column(conn, "revenue_job", "reconciliation_json", long_text)
     _safe_add_column(conn, "revenue_job", "column_fills_json", long_text)
+    _safe_add_column(conn, "supplier_extraction_rule", "row_filter_text", text)
     _safe_add_column(conn, "revenue_job", "error_detail", long_text)
     _safe_add_column(conn, "revenue_job", "archived_at", "DATETIME2" if is_mssql() else "TIMESTAMP")
     _safe_add_column(conn, "revenue_row", "source_file", long_text)

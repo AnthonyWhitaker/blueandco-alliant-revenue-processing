@@ -18,9 +18,12 @@ import openpyxl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import jobs, members, misc, reviews, tier_c  # noqa: E402
+from core import column_maps, jobs, members, misc, reviews, suppliers, tier_c  # noqa: E402
 from engine.db import init_db, is_mssql  # noqa: E402
+from models.column_maps import ColumnMappingInput  # noqa: E402
 from models.jobs import UploadColumnFills  # noqa: E402
+from models.suppliers import SupplierInput  # noqa: E402
+from scripts import make_layout_samples  # noqa: E402
 from models.members import MemberInput  # noqa: E402
 from models.reviews import ReviewApproval, ReviewNotMember  # noqa: E402
 from engine.gpo_key import load_gpo_key  # noqa: E402
@@ -83,6 +86,30 @@ check("column fills (column_fills_json) reach the preview",
       and {(r.payment_id, r.date_received) for r in upload_preview.upload} == {("PAY-FILL", date(2025, 7, 2))}
       and upload_preview.upload_blanks["payment_id"] == len(upload_preview.upload))
 check("export with column fills", jobs.create_outputs(conn, job.id)[0].available)
+# Client layouts (fake samples): header row found under title rows, and a bank deposit file summed by
+# column header for one payor (supplier_extraction_rule.row_filter_text).
+layouts = make_layout_samples.write_all(Path(tempfile.mkdtemp()))
+report_sid = suppliers.create_supplier(conn, SupplierInput(
+    name="Lakeshore Fire Supply", fee_rate=0.03, skip_rows_where_col_null="Customer ID")).id
+for source, canonical in (("Customer ID", "jde_number"), ("Name", "customer_name"), ("Extension", "sales_amount")):
+    column_maps.save_mapping(conn, report_sid, ColumnMappingInput(source_column=source, canonical_field=canonical))
+report_path = layouts[make_layout_samples.REPORT_NAME]
+report_job = jobs.run_job(conn, jobs.create_job(conn, report_sid, [(report_path.name, report_path.read_bytes())],
+                                                date(2026, 10, 15), timeframe="3Q26").id)
+check("report sheet: header found under the titles", (report_job.status, report_job.row_count) == ("needs_review", 1),
+      report_job.status)
+reviews.dismiss(conn, reviews.list_pending_items(conn, report_job.id)[0].id)
+bank_sid = suppliers.create_supplier(conn, SupplierInput(name="Northwind Dental", job_type="pivot_allocation")).id
+tier_c.save_extraction_rule(conn, bank_sid, ExtractionRuleInput(
+    extraction_method="header_column_sum", rule_name="Deposit", label_text="Amount",
+    row_filter_text="NORTHWIND DENTAL"))
+tier_c.save_allocation_rule(conn, bank_sid, AllocationRuleInput(
+    extraction_rule_name="Deposit", member_id=m["general"], allocation_type="percent", allocation_value=100))
+bank_path = layouts[make_layout_samples.BANK_SEARCH_NAME]
+bank_job = jobs.run_job(conn, jobs.create_job(conn, bank_sid, [(bank_path.name, bank_path.read_bytes())],
+                                              date(2026, 10, 29), timeframe="4Q26").id)
+check("bank deposits: only the supplier's rows are summed", bank_job.total_revenue == 6749.51, bank_job.total_revenue)
+
 check("ledger listing", members.list_ledger_entries(conn, limit=5).total == 1)
 
 # Members without a Salesforce Account ID: several may exist (ux_member_account_id is filtered),
