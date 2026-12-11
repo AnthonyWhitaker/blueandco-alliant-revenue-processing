@@ -319,6 +319,7 @@ BEGIN
         file_path               NVARCHAR(MAX) NOT NULL,
         sha256                  NVARCHAR(64) NOT NULL,
         row_count               INT,
+        sheet_name              NVARCHAR(500),
         created_at              DATETIME2 NOT NULL DEFAULT GETUTCDATE()
     );
 END

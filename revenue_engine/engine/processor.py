@@ -171,10 +171,11 @@ def failure_message(e: BaseException) -> str:
 def _job_files(conn: object, job: dict) -> list[SourceFile]:
     """The job's source files in upload order. Jobs created before multi-file upload have only revenue_job.file_path."""
     rows = conn.execute(
-        "SELECT original_file_name, file_path FROM revenue_job_file WHERE job_id = ? ORDER BY id", (job["id"],)
+        "SELECT original_file_name, file_path, sheet_name FROM revenue_job_file WHERE job_id = ? ORDER BY id",
+        (job["id"],),
     ).fetchall()
     if rows:
-        return [SourceFile(r["original_file_name"], r["file_path"]) for r in rows]
+        return [SourceFile(r["original_file_name"], r["file_path"], r["sheet_name"] or None) for r in rows]
     path = job.get("file_path")
     return [SourceFile(job.get("original_file_name") or Path(path or "").name, path)]
 

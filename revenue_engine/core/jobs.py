@@ -15,13 +15,14 @@ from typing import Optional
 from engine.constants import EXTRACT_MANUAL_ENTRY, JOB_TYPE_PIVOT_ALLOCATION, STATUS_COMPLETED, STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_PROCESSING, STATUS_UPLOADED
 from engine.constants import EXC_PROCESSING_ERROR
 from engine.db import execute_select, get_last_insert_id
+from engine.file_reader import choose_sheet, sheet_choice_message, workbook_tabs
 from engine.exporter import OutputLocationError, export_job, preview_frames
 from engine.normalizer import guess_supplier_from_filename, parse_date_from_filename, parse_deposit_amount_from_filename
 from engine.processor import failure_message, process_job
 from models.enums import JobStatus
 from models.jobs import FileNameInference, Job, JobException, JobFile, JobOutput, JobPreview, UploadColumnFills
 
-from .errors import ConflictError, InvalidInputError, NotFoundError
+from .errors import ConflictError, InvalidInputError, NotFoundError, SheetChoiceRequiredError
 from .rows import frame_records, row_dict, rows_dicts
 from .suppliers import get_supplier, list_suppliers
 from .tier_c import list_extraction_rules
@@ -187,6 +188,46 @@ def job_display_name(file_names: list[str]) -> str:
     return f"{file_names[0]} (+{len(file_names) - 1} more)"
 
 
+def _resolve_sheets(
+    conn, supplier, stored: list[tuple[str, Path, str]], sheets: Optional[dict[str, str]],
+) -> dict[str, str]:
+    """The tab to read per file name, for the files whose tab a person chose (*sheets*).
+
+    A chosen tab must be in its file. A file with no choice whose tabs tie for holding the supplier's
+    columns stops the upload (SheetChoiceRequiredError) so the user can choose; every other file's tab
+    is found when it is read.
+    """
+    sheets = {name: tab.strip() for name, tab in (sheets or {}).items() if tab and tab.strip()}
+    unknown = sorted(set(sheets) - {name for name, _, _ in stored})
+    if unknown:
+        raise InvalidInputError(f"A tab was chosen for {', '.join(map(repr, unknown))}, which is not an uploaded file.")
+    chosen: dict[str, str] = {}
+    undecided: list[dict] = []
+    for name, path, _ in stored:
+        if name in sheets:
+            try:
+                tabs = [tab for tab, _ in workbook_tabs(str(path))]
+            except Exception as e:
+                raise InvalidInputError(f"{name}: cannot read the file's tabs: {e}") from e
+            match = next((tab for tab in tabs if tab.strip().lower() == sheets[name].lower()), None)
+            if match is None:
+                raise InvalidInputError(
+                    f"{name} has no tab named {sheets[name]!r}." + (f" Its tabs: {', '.join(tabs)}." if tabs else "")
+                )
+            chosen[name] = match
+            continue
+        choice = choose_sheet(str(path), supplier.id, supplier.sheet_name, conn)
+        if choice.ambiguous:
+            undecided.append({"file_name": name, "sheets": choice.sheets, "candidates": choice.candidates})
+    if undecided:
+        raise SheetChoiceRequiredError(
+            "; ".join((f"{f['file_name']}: " if len(stored) > 1 else "") + sheet_choice_message(f["candidates"])
+                      for f in undecided),
+            undecided,
+        )
+    return chosen
+
+
 TIMEFRAME_FORMAT = re.compile(r"[1-4]Q\d{2}")
 
 
@@ -207,6 +248,7 @@ def create_job(
     date_received: date,
     manual_totals: Optional[dict[str, float]] = None,
     timeframe: Optional[str] = None,
+    sheets: Optional[dict[str, str]] = None,
 ) -> Job:
     """Store the files and create a revenue_job in 'uploaded' status. Processing is separate (run_job).
 
@@ -214,6 +256,9 @@ def create_job(
            combined before processing (Tier C suppliers take exactly one).
     manual_totals: {rule_name: amount}, required for each of a Tier C supplier's manual_entry rules.
     timeframe: "Pmt For (Time Frame)" on every Upload row, XQYY (quarter + 2-digit year, e.g. 1Q26).
+    sheets: {file name: tab} for workbooks whose tab the user chose. Without it the tab is found from the
+            supplier's column map; a workbook where several tabs fit equally is refused
+            (SheetChoiceRequiredError) and nothing is stored.
     """
     supplier = get_supplier(conn, supplier_id)
     if not files:
@@ -223,6 +268,14 @@ def create_job(
     manual_totals = _check_manual_totals(conn, supplier, manual_totals)
     timeframe = normalize_timeframe(timeframe)
     stored = [(name, save_upload(name, content), hashlib.sha256(content).hexdigest()) for name, content in files]
+    try:
+        # Tier C rules name their own sheets (supplier_extraction_rule.sheet_name).
+        chosen = ({} if supplier.job_type == JOB_TYPE_PIVOT_ALLOCATION
+                  else _resolve_sheets(conn, supplier, stored, sheets))
+    except InvalidInputError:
+        for _, path, _ in stored:
+            path.unlink(missing_ok=True)
+        raise
     cur = conn.execute(
         """
         INSERT INTO revenue_job
@@ -237,8 +290,9 @@ def create_job(
     job_id = get_last_insert_id(conn, cur)
     for name, path, sha in stored:
         conn.execute(
-            "INSERT INTO revenue_job_file (job_id, original_file_name, file_path, sha256) VALUES (?, ?, ?, ?)",
-            (job_id, name, str(path), sha),
+            "INSERT INTO revenue_job_file (job_id, original_file_name, file_path, sha256, sheet_name) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (job_id, name, str(path), sha, chosen.get(name)),
         )
     conn.commit()
     return get_job(conn, job_id)

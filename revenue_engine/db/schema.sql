@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS supplier_profile (
     gpo_id_min_name_score       INTEGER NOT NULL DEFAULT 50,   -- member_match: GPO ID used only if the name scores this (or street + ZIP match)
     -- File reading hints
     header_row              INTEGER NOT NULL DEFAULT 0,    -- 0-based row index for header
-    sheet_name              TEXT,                          -- NULL = first sheet
+    sheet_name              TEXT,                          -- NULL = the tab with the mapped columns
     skip_rows_where_col_null TEXT,                         -- strip summary rows (e.g., "JDE Customer Number")
     max_read_columns        INTEGER,                       -- limit columns read (e.g. 22 for Carolon's wide stray-fill files)
     fee_rate                REAL,                          -- flat rate applied to sales_amount when the file has
@@ -292,6 +292,7 @@ CREATE TABLE IF NOT EXISTS revenue_job_file (
     file_path               TEXT NOT NULL,
     sha256                  TEXT NOT NULL,
     row_count               INTEGER,
+    sheet_name              TEXT,                          -- tab chosen at upload; NULL = found when read
     created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

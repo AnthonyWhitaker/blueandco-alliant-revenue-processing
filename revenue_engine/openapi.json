@@ -3334,6 +3334,18 @@
             ],
             "title": "Manual Totals",
             "description": "Tier C only. JSON object of confirmed totals by manual_entry rule name, e.g. {\"Total Rebate\": 1234.5}. Required when the supplier has manual_entry rules."
+          },
+          "sheets": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheets",
+            "description": "JSON object of the tab to read per file name, e.g. {\"March.xlsx\": \"Detail\"}. Only needed after a 422 whose `sheet_choices` lists workbooks where several tabs hold the supplier's columns; otherwise the tab is found automatically."
           }
         },
         "type": "object",
@@ -5360,6 +5372,20 @@
               }
             ],
             "title": "Errors"
+          },
+          "sheet_choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SheetChoice"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Choices"
           }
         },
         "type": "object",
@@ -5900,6 +5926,36 @@
           "score"
         ],
         "title": "ReviewSuggestion"
+      },
+      "SheetChoice": {
+        "properties": {
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "sheets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sheets"
+          },
+          "candidates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Candidates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_name",
+          "sheets",
+          "candidates"
+        ],
+        "title": "SheetChoice",
+        "description": "An uploaded workbook whose tab the user has to choose (POST /jobs, form field `sheets`)."
       },
       "Supplier": {
         "properties": {

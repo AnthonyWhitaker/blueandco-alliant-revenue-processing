@@ -60,10 +60,15 @@ def create_job(
         description='Tier C only. JSON object of confirmed totals by manual_entry rule name, e.g. '
                     '{"Total Rebate": 1234.5}. Required when the supplier has manual_entry rules.',
     )] = None,
+    sheets: Annotated[Optional[str], Form(
+        description='JSON object of the tab to read per file name, e.g. {"March.xlsx": "Detail"}. Only needed '
+                    "after a 422 whose `sheet_choices` lists workbooks where several tabs hold the supplier's "
+                    "columns; otherwise the tab is found automatically.",
+    )] = None,
 ) -> Job:
     uploads = [(f.filename or "upload", read_upload(request, f)) for f in files]
     job = jobs.create_job(conn, supplier_profile_id, uploads, date_received,
-                          _parse_manual_totals(manual_totals), timeframe)
+                          _parse_manual_totals(manual_totals), timeframe, _parse_sheets(sheets))
     runner.submit_job(job.id, (manual_payment_id or "").strip() or None)
     response.headers["Location"] = f"/api/jobs/{job.id}"
     return job
@@ -81,6 +86,18 @@ def _parse_manual_totals(raw: Optional[str]) -> Optional[dict[str, float]]:
     ):
         raise InvalidInputError('manual_totals must be a JSON object of numbers, e.g. {"Total Rebate": 1234.5}.')
     return {k: float(v) for k, v in parsed.items()}
+
+
+def _parse_sheets(raw: Optional[str]) -> Optional[dict[str, str]]:
+    if not (raw or "").strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in parsed.items()):
+        raise InvalidInputError('sheets must be a JSON object of tab names by file name, e.g. {"March.xlsx": "Detail"}.')
+    return parsed
 
 
 @router.get("/file-name-inference", response_model=FileNameInference,

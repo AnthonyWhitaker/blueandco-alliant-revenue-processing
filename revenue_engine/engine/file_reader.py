@@ -10,7 +10,8 @@ Handles:
 - Header row offset (some suppliers put data on row 2+), found automatically when
   the configured row doesn't hold the mapped columns (report-style sheets with
   title rows above the table)
-- Sheet name selection
+- Tab selection: the supplier's sheet name setting when the file has that tab, otherwise
+  the visible tab that holds the supplier's mapped columns (choose_sheet)
 - Summary row stripping (rows where a required column is NaN)
 """
 
@@ -125,6 +126,120 @@ def find_header_row(
     if best > configured_score and best >= min(2, len(set(col_map.values()) | {c for _, c in patterns})):
         return scores.index(best)
     return configured
+
+
+def _is_csv(file_path: str) -> bool:
+    return Path(file_path).suffix.lower() == ".csv"
+
+
+def workbook_tabs(file_path: str) -> list[tuple[str, bool]]:
+    """(tab name, is visible) for each worksheet of a workbook, in tab order. A CSV has none."""
+    suffix = Path(file_path).suffix.lower()
+    if suffix == ".csv":
+        return []
+    if suffix == ".xls":
+        with pd.ExcelFile(file_path) as xl:
+            return [(str(n), getattr(xl.book.sheet_by_name(n), "visibility", 0) == 0) for n in xl.sheet_names]
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        return [(ws.title, ws.sheet_state == "visible") for ws in wb.worksheets]
+    finally:
+        wb.close()
+
+
+def list_sheets(file_path: str) -> list[str]:
+    """The workbook's visible tabs, in tab order ([] for a CSV)."""
+    return [name for name, visible in workbook_tabs(file_path) if visible]
+
+
+def _find_tab(names: list[str], wanted: str) -> Optional[str]:
+    """The tab called *wanted*, ignoring case and surrounding spaces."""
+    key = str(wanted).strip().lower()
+    return next((n for n in names if n.strip().lower() == key), None)
+
+
+def _peek_tabs(file_path: str, names: list[str], limit: int = HEADER_SCAN_ROWS) -> dict[str, list[list]]:
+    """peek_rows for several tabs of one workbook, opened once."""
+    if Path(file_path).suffix.lower() == ".xls":
+        return {n: peek_rows(file_path, n, limit) for n in names}
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        return {n: [list(row) for row in wb[n].iter_rows(min_row=1, max_row=limit, values_only=True)]
+                for n in names}
+    finally:
+        wb.close()
+
+
+@dataclass(frozen=True)
+class SheetChoice:
+    """Which tab of a workbook holds the supplier's table."""
+
+    sheet: Union[str, int]                  # the tab to read (0: a CSV, or a workbook that could not be opened)
+    sheets: list[str] = field(default_factory=list)       # the workbook's visible tabs, in tab order
+    # Tabs that hold the supplier's columns equally well. More than one: a person has to choose.
+    candidates: list[str] = field(default_factory=list)
+    note: Optional[str] = None              # set when the tab read is not the one the settings point at
+
+    @property
+    def ambiguous(self) -> bool:
+        return len(self.candidates) > 1
+
+
+def choose_sheet(file_path: str, supplier_profile_id: int, configured: Optional[str], conn: object) -> SheetChoice:
+    """
+    The tab to read from a supplier file.
+
+    The supplier's sheet name setting wins when the file has a tab of that name. Otherwise (no
+    setting, or the tab was renamed) every visible tab is scored like find_header_row scores rows:
+    by how many of the supplier's mapped columns its best row holds. The highest score wins; tabs
+    that tie (one tab per month, say) are returned as candidates for a person to choose from.
+    With one visible tab, or no tab holding any mapped column, it is the first visible tab.
+    """
+    if _is_csv(file_path):
+        return SheetChoice(0)
+    try:
+        tabs = workbook_tabs(file_path)
+    except Exception:
+        return SheetChoice(configured or 0)      # unreadable: reading the file reports why
+    names = [n for n, _ in tabs]
+    visible = [n for n, is_visible in tabs if is_visible] or names
+    if configured:
+        match = _find_tab(names, configured)
+        if match is not None:
+            return SheetChoice(match, visible)
+    if not visible:
+        return SheetChoice(configured or 0)
+
+    candidates: list[str] = []
+    if len(visible) > 1:
+        col_map = load_supplier_column_map(conn, supplier_profile_id)
+        patterns = load_supplier_column_map_patterns(conn, supplier_profile_id)
+        try:
+            peeked = _peek_tabs(file_path, visible)
+        except Exception:
+            peeked = {}
+        scores = {n: max((len(_mapped_fields(row, col_map, patterns)) for row in peeked.get(n, [])), default=0)
+                  for n in visible}
+        best = max(scores.values())
+        if best > 0:
+            candidates = [n for n in visible if scores[n] == best]
+    sheet = candidates[0] if candidates else visible[0]
+
+    note = None
+    if configured:
+        note = (f"Tab '{configured}' (the supplier's sheet name setting) is not in this file; "
+                f"read tab '{sheet}' instead.")
+    elif sheet != names[0]:
+        why = "it holds the supplier's columns" if candidates else "the first tab is hidden"
+        note = f"Read tab '{sheet}', not the first tab ('{names[0]}'): {why}."
+    return SheetChoice(sheet, visible, candidates, note)
+
+
+def sheet_choice_message(candidates: list[str]) -> str:
+    """What to tell the user when tabs tie."""
+    tabs = ", ".join(f"'{c}'" for c in candidates)
+    return (f"More than one tab holds the supplier's columns ({tabs}). Upload the file again and choose "
+            "the tab to process, or set the supplier's sheet name (Admin > Suppliers).")
 
 
 _PATTERN_PREFIX = "contains:"
@@ -275,9 +390,10 @@ def read_supplier_file(
     file_path: str,
     supplier_profile: dict,
     conn: object,
+    sheet: Optional[str] = None,
 ) -> tuple[pd.DataFrame, list[str]]:
     """Like read_supplier_file_detailed, without the dropped rows or the source row column."""
-    result = read_supplier_file_detailed(file_path, supplier_profile, conn)
+    result = read_supplier_file_detailed(file_path, supplier_profile, conn, sheet)
     return result.df.drop(columns=[SOURCE_ROW_COL]), result.warnings
 
 
@@ -285,10 +401,14 @@ def read_supplier_file_detailed(
     file_path: str,
     supplier_profile: dict,
     conn: object,
+    sheet: Optional[str] = None,
 ) -> ReadResult:
     """
     Read a raw supplier file and return:
         (df_canonical, warnings)
+
+    sheet: the tab to read, when a person chose it at upload. Otherwise the tab is found
+           (choose_sheet); a workbook where several tabs fit equally is refused.
 
     df_canonical: DataFrame with canonical field names as columns.
                   Only canonical columns that exist in the file are present.
@@ -300,13 +420,23 @@ def read_supplier_file_detailed(
     path = Path(file_path)
     supplier_id = supplier_profile["id"]
     header_row = supplier_profile.get("header_row") or 0
-    sheet_name = supplier_profile.get("sheet_name") or 0
     skip_col = supplier_profile.get("skip_rows_where_col_null")
     max_read_columns = supplier_profile.get("max_read_columns")
 
     warnings: list[str] = []
     col_map = load_supplier_column_map(conn, supplier_id)
     col_map_patterns = load_supplier_column_map_patterns(conn, supplier_id)
+
+    if sheet and not _is_csv(file_path):
+        sheet_name: Union[str, int] = sheet
+        warnings.append(f"Read tab '{sheet}', chosen at upload.")
+    else:
+        choice = choose_sheet(file_path, supplier_id, supplier_profile.get("sheet_name"), conn)
+        if choice.ambiguous:
+            raise ValueError(sheet_choice_message(choice.candidates))
+        sheet_name = choice.sheet
+        if choice.note:
+            warnings.append(choice.note)
 
     # The table may start lower than the supplier's header row setting (titles above it).
     if path.suffix.lower() in (".xlsx", ".xlsm", ".xls", ".csv"):
@@ -556,22 +686,32 @@ def infer_column_map(
 
 
 def infer_column_map_from_file(
-    file_path: str, supplier_profile_id: int, conn: object, sheet_name: Union[str, int] = 0,
+    file_path: str, supplier_profile_id: int, conn: object, sheet_name: Optional[str] = None,
 ) -> tuple[dict[str, str], int]:
     """
-    infer_column_map for a sample file whose header row isn't known: every one of the
-    first HEADER_SCAN_ROWS rows is tried as the header and the one with the most
-    recognised columns wins (the first of them on a tie).
+    infer_column_map for a sample file whose header row and tab aren't known: every one of the
+    first HEADER_SCAN_ROWS rows of every visible tab is tried as the header and the one with the
+    most recognised columns wins (the first of them on a tie). Only the tab called *sheet_name*
+    is tried when the file has one.
 
     Returns (suggestions, 0-based header row).
     """
+    if _is_csv(file_path):
+        grids = [peek_rows(file_path)]
+    else:
+        tabs = workbook_tabs(file_path)
+        configured = _find_tab([n for n, _ in tabs], sheet_name) if sheet_name else None
+        names = [configured] if configured else ([n for n, visible in tabs if visible] or [n for n, _ in tabs])
+        grids = list(_peek_tabs(file_path, names).values())
     best: tuple[dict[str, str], int] = ({}, 0)
-    for index, row in enumerate(peek_rows(file_path, sheet_name)):
-        # Only text cells can be headers; a row of amounts or dates suggests nothing.
-        headers = [str(c) for c in row if isinstance(c, str) and c.strip()]
-        if not headers:
-            continue
-        suggestions = infer_column_map(pd.DataFrame(columns=list(dict.fromkeys(headers))), supplier_profile_id, conn)
-        if len(suggestions) > len(best[0]):
-            best = (suggestions, index)
+    for rows in grids:
+        for index, row in enumerate(rows):
+            # Only text cells can be headers; a row of amounts or dates suggests nothing.
+            headers = [str(c) for c in row if isinstance(c, str) and c.strip()]
+            if not headers:
+                continue
+            suggestions = infer_column_map(pd.DataFrame(columns=list(dict.fromkeys(headers))),
+                                           supplier_profile_id, conn)
+            if len(suggestions) > len(best[0]):
+                best = (suggestions, index)
     return best

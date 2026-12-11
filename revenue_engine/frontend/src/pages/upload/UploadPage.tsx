@@ -35,7 +35,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { z } from 'zod';
 
-import { api, formData, unwrap } from '@/api/client';
+import { api, ApiError, formData, unwrap } from '@/api/client';
 import type { Schemas } from '@/api/types';
 import { DataTable } from '@/components/DataTable';
 import { EmptyState } from '@/components/EmptyState';
@@ -80,6 +80,14 @@ const uploadSchema = z.object({
 type UploadValues = z.infer<typeof uploadSchema>;
 /** Typed-in totals for a Tier C supplier's manual_entry rules, by rule name ('' until entered). */
 type ManualTotals = Record<string, number | string>;
+/** Workbooks the server could not pick a tab for, and the tab picked here for each (by file name). */
+interface TabChoices {
+  /** The choices are for this supplier's column map; another supplier starts over. */
+  supplierId: string;
+  workbooks: Schemas['SheetChoice'][];
+  chosen: Record<string, string>;
+  errors: Record<string, string>;
+}
 
 interface UploadFormProps {
   files: File[];
@@ -129,6 +137,22 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
     return Object.keys(errors).length === 0;
   };
 
+  // Asked for only after the server finds several tabs that fit the supplier equally.
+  const [tabState, setTabState] = useState<TabChoices | null>(null);
+  const tabs = tabState?.supplierId === values.supplier_id ? tabState : null;
+  const tabWorkbooks = (tabs?.workbooks ?? []).filter((w) =>
+    files.some((f) => f.name === w.file_name),
+  );
+  const checkTabs = () => {
+    if (!tabs) return true;
+    const errors: Record<string, string> = {};
+    for (const w of tabWorkbooks) {
+      if (!tabs.chosen[w.file_name]) errors[w.file_name] = 'Choose the tab to process';
+    }
+    setTabState({ ...tabs, errors });
+    return Object.keys(errors).length === 0;
+  };
+
   const submit = useMutation({
     meta: { handlesErrors: true },
     mutationFn: (v: UploadValues) =>
@@ -148,6 +172,14 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
                     ),
                   )
                 : null,
+            sheets:
+              tabWorkbooks.length > 0
+                ? JSON.stringify(
+                    Object.fromEntries(
+                      tabWorkbooks.map((w) => [w.file_name, tabs?.chosen[w.file_name]]),
+                    ),
+                  )
+                : null,
           },
           bodySerializer: formData,
         }),
@@ -157,7 +189,18 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs.lists });
       onSubmitted(job);
     },
-    onError: (error) => {
+    onError: (error, v) => {
+      const workbooks = error instanceof ApiError ? error.problem?.sheet_choices : null;
+      if (workbooks?.length) {
+        // Not a failure: the question is shown in the form instead.
+        setTabState({
+          supplierId: v.supplier_id,
+          workbooks,
+          chosen: tabs?.chosen ?? {},
+          errors: {},
+        });
+        return;
+      }
       setFormError(applyServerErrors(form, error));
     },
   });
@@ -168,10 +211,13 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
       onSubmit={form.onSubmit(
         (v) => {
           setFormError(null);
-          if (checkManualTotals()) submit.mutate(v);
+          const totalsOk = checkManualTotals();
+          const tabsOk = checkTabs();
+          if (totalsOk && tabsOk) submit.mutate(v);
         },
         () => {
           checkManualTotals();
+          checkTabs();
         },
       )}
     >
@@ -273,6 +319,47 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
               </Fieldset>
             )
           ))}
+        {tabs && tabWorkbooks.length > 0 && (
+          <Fieldset legend="Which tab?">
+            <Stack gap="sm">
+              <Text size="sm" c="dimmed">
+                {tabWorkbooks.length === 1
+                  ? 'This workbook has more than one tab'
+                  : 'These workbooks have more than one tab'}{' '}
+                with {selected?.name ?? 'the supplier'}'s columns. Choose the tab to process.
+              </Text>
+              <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                {tabWorkbooks.map((w) => (
+                  <Select
+                    key={w.file_name}
+                    label={tabWorkbooks.length > 1 || files.length > 1 ? w.file_name : 'Tab'}
+                    withAsterisk
+                    placeholder="Pick a tab"
+                    allowDeselect={false}
+                    data={[
+                      { group: 'Tabs with the supplier’s columns', items: w.candidates },
+                      {
+                        group: 'Other tabs',
+                        items: w.sheets.filter((s) => !w.candidates.includes(s)),
+                      },
+                    ].filter((g) => g.items.length > 0)}
+                    value={tabs.chosen[w.file_name] ?? null}
+                    error={tabs.errors[w.file_name]}
+                    onChange={(value) => {
+                      if (!value) return;
+                      const { [w.file_name]: _cleared, ...errors } = tabs.errors;
+                      setTabState({
+                        ...tabs,
+                        chosen: { ...tabs.chosen, [w.file_name]: value },
+                        errors,
+                      });
+                    }}
+                  />
+                ))}
+              </SimpleGrid>
+            </Stack>
+          </Fieldset>
+        )}
         {selected && (
           <Text size="sm">
             Contract ID <Code>{selected.contract_id ?? '—'}</Code> · Revenue type{' '}

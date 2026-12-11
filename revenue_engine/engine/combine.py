@@ -34,6 +34,7 @@ _META_COLS = (SOURCE_FILE_COL, SOURCE_ROW_COL, DUPLICATE_GROUP_COL)
 class SourceFile:
     name: str      # file name as uploaded (shown in reports)
     path: str      # where it is stored
+    sheet: Optional[str] = None     # the tab chosen at upload; None = found when the file is read
 
 
 def content_columns(df: pd.DataFrame) -> list[str]:
@@ -47,7 +48,7 @@ def read_files(files: list[SourceFile], supplier_profile: dict, conn: object) ->
         raise ValueError("The job has no source files.")
     for f in files:
         try:
-            result = read_supplier_file_detailed(f.path, supplier_profile, conn)
+            result = read_supplier_file_detailed(f.path, supplier_profile, conn, f.sheet)
         except ValueError as e:
             raise ValueError(f"{f.name}: {e}") from e
         result.df[SOURCE_FILE_COL] = f.name

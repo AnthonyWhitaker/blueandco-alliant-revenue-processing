@@ -216,6 +216,7 @@ def init_db(db_path: Optional[str] = None):
     _safe_add_column(conn, "gpo_key_entry", "zip", text)
     _safe_add_column(conn, "gpo_key_entry", "zip_norm", text)
     _safe_add_column(conn, "member", "billing_street", text)
+    _safe_add_column(conn, "revenue_job_file", "sheet_name", text)
     _safe_add_column(conn, "member", "is_primary_site", "INTEGER" if not is_mssql() else "INT")
 
     return conn
