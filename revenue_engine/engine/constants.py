@@ -169,6 +169,7 @@ ROW_NEEDS_REVIEW    = "needs_review"
 ROW_ALIAS_MATCHED   = "alias_matched"
 ROW_KEY_EXCEPTION   = "key_exception"   # gpo_key mode: not verified against the key
 ROW_NOT_MEMBER      = "not_a_member"    # a reviewer said the account isn't a member: not in the output
+ROW_NO_IDENTITY     = "no_identity"     # no name, account number or ID to match on: an exception, never reviewed
 
 # Reasons a row fails GPO key verification (revenue_row.exception_reason)
 KEY_MISSING_ACCOUNT  = "missing_account_number"
@@ -215,6 +216,8 @@ EXC_DUPLICATE_ROWS        = "duplicate_rows"
 EXC_DUPLICATE_FILE        = "duplicate_file"
 EXC_RECONCILIATION        = "reconciliation"
 EXC_DROPPED_ROWS          = "dropped_rows"
+EXC_NO_IDENTITY           = "no_customer_details"
+EXC_FILE_TOTAL            = "file_total_check"
 EXC_TIMEFRAME_MISSING     = "timeframe_missing"
 
 # ---------------------------------------------------------------------------

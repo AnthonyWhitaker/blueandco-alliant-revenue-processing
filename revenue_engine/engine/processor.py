@@ -43,13 +43,14 @@ from .constants import (
     EXC_RECONCILIATION, EXC_DROPPED_ROWS, EXC_TIMEFRAME_MISSING, EXC_DATE_PARSE,
     MATCH_GPO_ID_CONFLICT, MATCH_JDE_GPO_CONFLICT, MATCH_ENTITY_CODE_NO_PRIMARY, MATCH_FUZZY_SUGGESTION,
     MATCH_LOW_CONFIDENCE, MATCH_NOT_A_MEMBER, ROW_NOT_MEMBER, REVIEW_NOT_MEMBER, MATCH_ENTITY_CODE_UNFLAGGED,
+    ROW_NO_IDENTITY, EXC_NO_IDENTITY, EXC_FILE_TOTAL,
 )
 from .combine import (
     SOURCE_FILE_COL, DuplicateFinder, SourceFile,
     amount_totals, content_columns, read_files,
 )
 from .db import execute_upsert, execute_insert_ignore, get_last_insert_id
-from .file_reader import SOURCE_ROW_COL
+from .file_reader import DROP_REASON_COL, SOURCE_ROW_COL
 from .gpo_key import GpoKey
 from .member_matcher import MatchResult, MemberMatcher
 from .normalizer import (
@@ -58,6 +59,7 @@ from .normalizer import (
 )
 from .payment_resolver import resolve_payment_id
 from .pivot_extractor import extract_totals, ExtractionError
+from .total_rows import AMOUNT_LABELS, TotalCheck
 from .allocation_engine import allocate, AllocationError
 from .reconciliation import (
     InputTotals, Reconciliation, input_totals_from_json, input_totals_from_rows, reconcile,
@@ -220,10 +222,14 @@ class _InputCounter:
         t.dropped_rows += len(dropped)
         t.dropped_volume += amount_totals(dropped, CANONICAL_SALES_AMOUNT)[0]
         t.dropped_revenue += amount_totals(dropped, CANONICAL_FEE_AMOUNT)[0]
+        if DROP_REASON_COL in dropped.columns:
+            for reason, n in dropped[DROP_REASON_COL].value_counts().items():
+                t.dropped_by_reason[reason] = t.dropped_by_reason.get(reason, 0) + int(n)
         room = self._DETAIL_LIMIT - len(t.dropped_detail)
         t.dropped_detail.extend(
             {"source_file": r.get(SOURCE_FILE_COL), "source_row": _safe_int(r.get(SOURCE_ROW_COL)),
-             "volume": _safe_float(r.get(CANONICAL_SALES_AMOUNT)), "revenue": _safe_float(r.get(CANONICAL_FEE_AMOUNT))}
+             "volume": _safe_float(r.get(CANONICAL_SALES_AMOUNT)), "revenue": _safe_float(r.get(CANONICAL_FEE_AMOUNT)),
+             "reason": r.get(DROP_REASON_COL)}
             for r in dropped.head(max(room, 0)).to_dict("records")
         )
 
@@ -332,6 +338,7 @@ def _run_pipeline(
     matched_count = 0
     unmatched_count = 0
     not_member_count = 0
+    no_identity_count = 0
     unflagged_site_count = 0
     key_exception_count = 0
     corrected_gpo_ids: dict[tuple[str, str], int] = {}
@@ -375,6 +382,7 @@ def _run_pipeline(
         prefix = f"{source.name}: " if len(files) > 1 else ""
         for w in result.warnings:
             _job_log(conn, job_id, "file_warning", prefix + w, "info")
+        _log_total_checks(conn, job_id, prefix, result.total_checks)
         counter.add(source.name, df, result.dropped)
         duplicates.add(df, file_index)
         raw_cols = content_columns(df)
@@ -409,13 +417,19 @@ def _run_pipeline(
 
             exception_reason = None
             verification = None
-            if gpo_key_mode:
+            # No name, account number or ID (cust_name already falls back to the ID hints): nothing to match.
+            no_identity = not (jde_num or cust_name)
+            if gpo_key_mode and not no_identity:
                 vkey = (jde_num, cust_name, address, zip_code)
                 verification = match_cache.get(vkey)
                 if verification is None:
                     verification = gpo_key.verify(jde_num, cust_name, address, zip_code)
                     match_cache[vkey] = verification
-            if verification is not None and verification.verified:
+            if no_identity:
+                ident = (None, MATCH_UNMATCHED, None, None, None, None, None)
+                row_status, validation = ROW_NO_IDENTITY, "invalid"
+                no_identity_count += 1
+            elif verification is not None and verification.verified:
                 gpo_id = verification.gpo_id
                 member = members_by_code.get(gpo_id.strip().upper(), {})
                 ident = (member.get("id"), MATCH_GPO_KEY, 100, None, gpo_id, member.get("account_id"),
@@ -511,13 +525,19 @@ def _run_pipeline(
     conn.commit()
 
     if input_totals.dropped_rows:
+        why = "; ".join(f"{n} {reason}" for reason, n in sorted(input_totals.dropped_by_reason.items()))
         _job_log(
             conn, job_id, EXC_DROPPED_ROWS,
-            f"{input_totals.dropped_rows} summary/total row(s) left out of the input "
-            f"(blank '{supplier.get('skip_rows_where_col_null')}'): volume {input_totals.dropped_volume:,.2f}, "
-            f"revenue {input_totals.dropped_revenue:,.2f}. Listed on the exceptions report.",
+            f"{input_totals.dropped_rows} summary/total row(s) left out of the input ({why}): "
+            f"volume {input_totals.dropped_volume:,.2f}, revenue {input_totals.dropped_revenue:,.2f}. "
+            f"Listed on the exceptions report.",
             "info",
         )
+    if no_identity_count:
+        _job_log(conn, job_id, EXC_NO_IDENTITY,
+                 f"{no_identity_count} row(s) have no customer name, account number or ID, so they can't be matched "
+                 "(and their amounts don't add up to a total of the rows above). They are not in the output and "
+                 "are listed on the exceptions report; check whether they are totals or belong to a customer.", "warning")
     if unflagged_site_count:
         _job_log(conn, job_id, "unflagged_sites",
                  f"{unflagged_site_count} row(s) carry a GPO ID shared by several sites and no site is flagged "
@@ -620,6 +640,26 @@ def _run_pipeline(
         "payment_id_source": pid_source,
         "reconciliation":   reconciliation,
     }
+
+
+def _log_total_checks(conn: object, job_id: int, prefix: str, checks: list[TotalCheck]) -> None:
+    """Each total row the file states, against the rows read above it. A labeled total that doesn't add up is a warning."""
+    def amounts(values: dict[str, float]) -> str:
+        return ", ".join(f"{AMOUNT_LABELS[c]} {v:,.2f}" for c, v in values.items())
+
+    matching = [c for c in checks if c.matches]
+    if matching:
+        bottom = matching[-1]
+        what = f"'{bottom.label}'" if bottom.label else "unlabeled"
+        more = f" ({len(matching)} total rows matched in all)" if len(matching) > 1 else ""
+        _job_log(conn, job_id, EXC_FILE_TOTAL,
+                 f"{prefix}The file's total row {bottom.source_row} ({what}, {amounts(bottom.amounts)}) matches the "
+                 f"rows above it{more}; it was left out of the input.", "info")
+    for c in [c for c in checks if not c.matches][:10]:
+        _job_log(conn, job_id, EXC_FILE_TOTAL,
+                 f"{prefix}Row {c.source_row} is labeled '{c.label}' ({amounts(c.amounts)}) but the {c.row_count} "
+                 f"row(s) above it add up to {amounts(c.rows_sum)}. It was left out of the input as a total; "
+                 "check the file isn't missing rows.", "warning")
 
 
 def _log_key_results(

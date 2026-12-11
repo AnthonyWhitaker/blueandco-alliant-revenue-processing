@@ -40,7 +40,7 @@ import xlsxwriter
 from .constants import (
     ARTIFACT_EXCEPTION, ARTIFACT_SF_UPLOAD, KEY_ACCOUNT_NOT_FOUND, KEY_ADDRESS_MISMATCH, KEY_AMBIGUOUS,
     KEY_MISSING_ACCOUNT, KEY_NAME_AND_ADDRESS_MISMATCH, KEY_NAME_MISMATCH, KEY_NO_GPO_ID, KEY_NOT_LOADED,
-    SF_UPLOAD_COLUMNS,
+    ROW_NO_IDENTITY, SF_UPLOAD_COLUMNS,
 )
 from .db import get_last_insert_id
 from .gpo_key import normalize_account
@@ -58,6 +58,7 @@ REASON_LABELS = {
     KEY_NO_GPO_ID: "GPO key entry has no GPO ID",
     KEY_NOT_LOADED: "No GPO key loaded",
     "unmatched": "No facility match (Review queue)",
+    ROW_NO_IDENTITY: "No customer name, account number or ID in the file",
 }
 
 
@@ -505,8 +506,9 @@ def _dropped_df(job: dict) -> pd.DataFrame:
     detail = (rec.get("input") or {}).get("dropped_detail") or []
     return pd.DataFrame(
         [{"Source File": d.get("source_file"), "Source Row": d.get("source_row"),
-          "Volume (sales)": d.get("volume"), "Revenue (fee)": d.get("revenue")} for d in detail],
-        columns=["Source File", "Source Row", "Volume (sales)", "Revenue (fee)"],
+          "Volume (sales)": d.get("volume"), "Revenue (fee)": d.get("revenue"), "Reason": d.get("reason")}
+         for d in detail],
+        columns=["Source File", "Source Row", "Volume (sales)", "Revenue (fee)", "Reason"],
     )
 
 
