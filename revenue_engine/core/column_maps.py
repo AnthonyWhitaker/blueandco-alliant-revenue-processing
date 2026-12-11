@@ -46,14 +46,15 @@ def save_inferred_mappings(conn, supplier_id: int, mappings: list[InferredMappin
 
 
 def infer_from_sample(conn, supplier_id: int, file_path: str) -> list[InferredMapping]:
-    """Suggest mappings from the header row of a sample file, wherever on the sheet it is. Nothing is saved."""
+    """Suggest mappings from the header row of a sample file, whichever tab and row it is on. Nothing is saved."""
     supplier = get_supplier(conn, supplier_id)
     suffix = Path(file_path).suffix.lower()
     if suffix not in (".xlsx", ".xls", ".xlsm", ".csv"):
         raise InvalidInputError(f"Unsupported sample file type '{suffix}'.")
     try:
-        # The header row is looked for: report-style sheets have titles above the table.
-        suggestions, _ = infer_column_map_from_file(file_path, supplier_id, conn, supplier.sheet_name or 0)
+        # The header row is looked for: report-style sheets have titles above the table, and the
+        # table is not always on the first tab.
+        suggestions, _ = infer_column_map_from_file(file_path, supplier_id, conn, supplier.sheet_name)
     except Exception as e:
         raise InvalidInputError(f"Could not read the sample file: {e}") from e
     return [InferredMapping(source_column=src, canonical_field=canon) for src, canon in suggestions.items()]

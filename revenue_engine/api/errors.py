@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from core.errors import ConflictError, CoreError, InvalidInputError, NotFoundError
+from core.errors import ConflictError, CoreError, InvalidInputError, NotFoundError, SheetChoiceRequiredError
 
 log = logging.getLogger("api.errors")
 
@@ -33,6 +33,14 @@ class FieldError(BaseModel):
     type: str
 
 
+class SheetChoice(BaseModel):
+    """An uploaded workbook whose tab the user has to choose (POST /jobs, form field `sheets`)."""
+
+    file_name: str
+    sheets: list[str]          # the workbook's visible tabs, in tab order
+    candidates: list[str]      # the tabs that hold the supplier's columns equally well
+
+
 class Problem(BaseModel):
     type: str = "about:blank"
     title: str
@@ -40,6 +48,7 @@ class Problem(BaseModel):
     detail: Optional[str] = None
     instance: Optional[str] = None
     errors: Optional[list[FieldError]] = None
+    sheet_choices: Optional[list[SheetChoice]] = None
 
 
 def problems(*statuses: int) -> dict[int | str, dict]:
@@ -52,13 +61,14 @@ PROBLEM_RESPONSES = problems(422)
 
 
 def problem_response(status: int, detail: Optional[str], request: Request,
-                     errors: Optional[list[FieldError]] = None) -> JSONResponse:
+                     errors: Optional[list[FieldError]] = None,
+                     sheet_choices: Optional[list[SheetChoice]] = None) -> JSONResponse:
     if status != 500:
         # Rejected requests (a refused upload, say) otherwise leave only a status code in the access log.
         log.warning("%s %s rejected with %s: %s", request.method, request.url.path, status,
                     detail if not errors else "; ".join(f"{'.'.join(e.loc)}: {e.msg}" for e in errors))
     body = Problem(title=_TITLES.get(status, "Error"), status=status, detail=detail,
-                   instance=request.url.path, errors=errors)
+                   instance=request.url.path, errors=errors, sheet_choices=sheet_choices)
     return JSONResponse(body.model_dump(exclude_none=True), status_code=status, media_type=PROBLEM_MEDIA_TYPE)
 
 
@@ -66,7 +76,8 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(CoreError)
     async def _core(request: Request, exc: CoreError) -> JSONResponse:
         status = next((s for cls, s in _CORE_STATUS.items() if isinstance(exc, cls)), 400)
-        return problem_response(status, exc.message, request)
+        choices = ([SheetChoice(**f) for f in exc.files] if isinstance(exc, SheetChoiceRequiredError) else None)
+        return problem_response(status, exc.message, request, sheet_choices=choices)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:

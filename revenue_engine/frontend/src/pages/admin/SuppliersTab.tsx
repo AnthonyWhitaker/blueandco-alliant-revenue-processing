@@ -380,7 +380,7 @@ export function SupplierForm({ meta, supplier, onDone }: SupplierFormProps) {
         <SimpleGrid cols={{ base: 1, sm: 2 }}>
           <TextInput
             label="Sheet name"
-            description="Blank = first sheet"
+            description="Blank = the tab with the mapped columns is found automatically"
             {...form.getInputProps('sheet_name')}
           />
           <TextInput

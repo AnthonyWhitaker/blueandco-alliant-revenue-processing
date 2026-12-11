@@ -167,6 +167,66 @@ describe('Upload page', () => {
     ]);
   });
 
+  it('asks which tab to process when several fit, then sends the choice', async () => {
+    const forms: FormData[] = [];
+    stubFetch({
+      'GET /api/suppliers': () => json(suppliers),
+      'GET /api/meta': () => json(meta),
+      'GET /api/jobs': () => json([]),
+      'GET /api/file-name-inference': () =>
+        json({
+          file_name: 'Beta 2026-03-01.xlsx',
+          supplier_profile_id: 2,
+          supplier_name: 'Beta Pharma',
+          date_received: '2026-03-01',
+          deposit_amount: null,
+        }),
+      'POST /api/jobs': async (request) => {
+        forms.push(await request.formData());
+        if (forms.length > 1) return json(job({ status: 'uploaded' }), 202);
+        return json(
+          {
+            title: 'Unprocessable Content',
+            status: 422,
+            detail: "More than one tab holds the supplier's columns ('Jan', 'Feb').",
+            sheet_choices: [
+              {
+                file_name: 'Beta 2026-03-01.xlsx',
+                sheets: ['Cover', 'Jan', 'Feb'],
+                candidates: ['Jan', 'Feb'],
+              },
+            ],
+          },
+          422,
+        );
+      },
+      'GET /api/jobs/42': () => json(job()),
+    });
+    const user = userEvent.setup();
+    const { router } = await renderRoute('/upload');
+
+    await user.upload(fileInput(), file('Beta 2026-03-01.xlsx'));
+    await user.type(await screen.findByLabelText(/^Timeframe/), '1Q26');
+    await user.click(screen.getByRole('button', { name: 'Process file' }));
+
+    expect(await screen.findByText(/Choose the tab to process\./)).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't start processing")).not.toBeInTheDocument();
+    expect(forms[0]?.get('sheets')).toBeNull();
+
+    // Nothing is sent again until a tab is picked.
+    await user.click(screen.getByRole('button', { name: 'Process file' }));
+    expect(await screen.findByText('Choose the tab to process')).toBeInTheDocument();
+    expect(forms).toHaveLength(1);
+
+    await user.click(screen.getByRole('combobox', { name: /^Tab/ }));
+    await user.click(await screen.findByRole('option', { name: 'Feb' }));
+    await user.click(screen.getByRole('button', { name: 'Process file' }));
+    await waitFor(() => {
+      expect(router.state.location.search).toBe('?job=42');
+    });
+    expect(forms[1]?.get('sheets')).toBe('{"Beta 2026-03-01.xlsx":"Feb"}');
+  });
+
   it('allows one file per job for a Tier C supplier', async () => {
     const pivot = supplier({ id: 3, name: 'Pivot Co', job_type: 'pivot_allocation' });
     stubFetch({

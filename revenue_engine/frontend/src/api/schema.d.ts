@@ -793,6 +793,11 @@ export interface components {
        * @description Tier C only. JSON object of confirmed totals by manual_entry rule name, e.g. {"Total Rebate": 1234.5}. Required when the supplier has manual_entry rules.
        */
       manual_totals?: string | null;
+      /**
+       * Sheets
+       * @description JSON object of the tab to read per file name, e.g. {"March.xlsx": "Detail"}. Only needed after a 422 whose `sheet_choices` lists workbooks where several tabs hold the supplier's columns; otherwise the tab is found automatically.
+       */
+      sheets?: string | null;
     };
     /** Body_import_ledger_api_ledger_imports_post */
     Body_import_ledger_api_ledger_imports_post: {
@@ -1541,6 +1546,8 @@ export interface components {
       instance?: string | null;
       /** Errors */
       errors?: components['schemas']['FieldError'][] | null;
+      /** Sheet Choices */
+      sheet_choices?: components['schemas']['SheetChoice'][] | null;
     };
     /**
      * Reconciliation
@@ -1739,6 +1746,18 @@ export interface components {
       state: string | null;
       /** Score */
       score: number;
+    };
+    /**
+     * SheetChoice
+     * @description An uploaded workbook whose tab the user has to choose (POST /jobs, form field `sheets`).
+     */
+    SheetChoice: {
+      /** File Name */
+      file_name: string;
+      /** Sheets */
+      sheets: string[];
+      /** Candidates */
+      candidates: string[];
     };
     /** Supplier */
     Supplier: {
