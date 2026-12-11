@@ -26,19 +26,24 @@ import openpyxl
 import pandas as pd
 
 from .normalizer import parse_amount
+from .total_rows import TotalCheck, find_total_rows
 
 # Column added to every frame read by read_supplier_file_detailed(): the row's
 # 1-based row number in the source spreadsheet (as Excel shows it).
 SOURCE_ROW_COL = "__source_row"
+# Column on ReadResult.dropped: why the row was left out (engine.total_rows DROP_*, or the supplier's blank column).
+DROP_REASON_COL = "__drop_reason"
 
 
 @dataclass
 class ReadResult:
     df: pd.DataFrame                    # canonical + unmapped raw columns, plus SOURCE_ROW_COL
     warnings: list[str]
-    # Rows removed by skip_rows_where_col_null (summary/total rows), renamed to
-    # canonical columns like df. Fully empty rows are not kept.
+    # Summary/total rows left out (skip_rows_where_col_null, or found by engine.total_rows),
+    # renamed to canonical columns like df, with DROP_REASON_COL. Fully empty rows are not kept.
     dropped: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # Each total row found, checked against the rows above it.
+    total_checks: list[TotalCheck] = field(default_factory=list)
 
 
 def _normalize_col(name: str) -> str:
@@ -509,7 +514,7 @@ def read_supplier_file_detailed(
                 break
         if match_col:
             keep = df[match_col].notna() & (df[match_col].str.strip() != "")
-            dropped = df[~keep]
+            dropped = df[~keep].assign(**{DROP_REASON_COL: f"blank '{skip_col}'"})
             df = df[keep]
 
     # Map raw columns → canonical names. Exact matches take priority; if a
@@ -579,8 +584,15 @@ def read_supplier_file_detailed(
     if unmapped:
         warnings.append(f"Unmapped columns (will be ignored): {unmapped}")
 
+    # Totals, subtotals and notes the supplier's blank column didn't catch.
+    totals = find_total_rows(df_out, SOURCE_ROW_COL)
+    if totals.drop.any():
+        found = df_out[totals.drop].assign(**{DROP_REASON_COL: totals.reasons})
+        dropped = pd.concat([dropped, found]).sort_values(SOURCE_ROW_COL)
+        df_out = df_out[~totals.drop]
+
     df_out.reset_index(drop=True, inplace=True)
-    return ReadResult(df_out, warnings, dropped.reset_index(drop=True))
+    return ReadResult(df_out, warnings, dropped.reset_index(drop=True), totals.checks)
 
 
 # Leading words that qualify which party a header is about ("Account City",

@@ -4,9 +4,10 @@ import json
 
 from engine.constants import REVIEW_PENDING
 from engine.processor import apply_review_decision
+from engine.total_rows import is_total_label
 from models.reviews import ReviewApproval, ReviewDecisionResult, ReviewItem, ReviewNotMember
 
-from .errors import ConflictError, NotFoundError
+from .errors import ConflictError, InvalidInputError, NotFoundError
 from .jobs import get_job
 from .members import get_member
 from .rows import row_dict, rows_dicts
@@ -101,6 +102,12 @@ def dismiss(conn, item_id: int, resolved_by: str = "user") -> ReviewDecisionResu
 def mark_not_member(conn, item_id: int, decision: ReviewNotMember, resolved_by: str = "user") -> ReviewDecisionResult:
     """The account isn't a member: its rows are set aside, and later files don't send it to review again."""
     item = _pending_item(conn, item_id)
+    name = (item.get("customer_name_sample") or "").strip()
+    if not item.get("jde_number") and (not name or is_total_label(name)):
+        raise InvalidInputError(
+            f"'{name or '(blank)'}' looks like a total row, not an account: marking it not a member would set "
+            "aside every later row with that name. Dismiss it instead."
+        )
     job = get_job(conn, item["job_id"])
     updated = apply_review_decision(
         conn=conn,

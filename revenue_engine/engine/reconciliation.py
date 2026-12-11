@@ -33,8 +33,9 @@ class InputTotals:
     dropped_volume: float = 0.0
     dropped_revenue: float = 0.0
     rows_per_file: dict[str, int] = field(default_factory=dict)
-    # [{source_file, source_row, volume, revenue}] for each summary row left out (first 1000)
+    # [{source_file, source_row, volume, revenue, reason}] for each summary row left out (first 1000)
     dropped_detail: list[dict] = field(default_factory=list)
+    dropped_by_reason: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass

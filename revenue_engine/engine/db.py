@@ -218,8 +218,26 @@ def init_db(db_path: Optional[str] = None):
     _safe_add_column(conn, "member", "billing_street", text)
     _safe_add_column(conn, "revenue_job_file", "sheet_name", text)
     _safe_add_column(conn, "member", "is_primary_site", "INTEGER" if not is_mssql() else "INT")
+    _remove_total_row_non_members(conn)
 
     return conn
+
+
+def _remove_total_row_non_members(conn) -> None:
+    """
+    Forget "not a member" decisions made on total rows (no account number; a blank name or a label like
+    "Total"). Before total rows were set aside when a file is read, they reached review as customers, and
+    marking one "not a member" set aside every later row with that name.
+    """
+    from .total_rows import is_total_label
+
+    ids = [r["id"] for r in conn.execute(
+        "SELECT id, raw_name FROM non_member WHERE jde_number IS NULL OR jde_number = ''"
+    ).fetchall() if not (r["raw_name"] or "").strip() or is_total_label(r["raw_name"])]
+    for i in ids:
+        conn.execute("DELETE FROM non_member WHERE id = ?", (i,))
+    if ids:
+        conn.commit()
 
 
 def _safe_add_column(conn, table: str, column: str, col_type: str) -> None:

@@ -204,7 +204,7 @@ def dismiss(conn: Conn, item_id: int) -> ReviewDecisionResult:
     return reviews.dismiss(conn, item_id)
 
 
-@router.post("/review-items/{item_id}/not-member", responses=problems(404, 409), response_model=ReviewDecisionResult,
+@router.post("/review-items/{item_id}/not-member", responses=problems(404, 409, 422), response_model=ReviewDecisionResult,
              summary="Mark the customer as not a member: its rows leave the review queue now and in later files")
 def not_member(conn: Conn, item_id: int, body: ReviewNotMember) -> ReviewDecisionResult:
     return reviews.mark_not_member(conn, item_id, body)
