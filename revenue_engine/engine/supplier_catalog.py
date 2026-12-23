@@ -50,10 +50,10 @@ GUERBET = {
         skip_rows_where_col_null="JDE Customer Number",
         payor_filter_name="Guerbet",
     ),
-    # Covers both column name variations seen across months.
+    # Covers both column name variations seen across months. (Headers are compared without case,
+    # so "process_date" needs no entry of its own.)
     "column_map": [
         ("Process_date",                "process_date",     True),
-        ("process_date",                "process_date",     True),
         ("JDE Customer Number",         "jde_number",       True),
         ("Customer_Name",               "customer_name",    True),
         ("Address_Line_1",              "address",          False),

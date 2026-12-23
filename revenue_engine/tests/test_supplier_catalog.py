@@ -37,7 +37,9 @@ def test_catalog_entries_are_well_formed():
         assert name.strip() == name and name.casefold() not in seen, name
         seen.add(name.casefold())
         assert set(profile) <= set(_PROFILE_FIELDS), (name, set(profile) - set(_PROFILE_FIELDS))
-        sources = [m[0] for m in entry["column_map"]]
+        # Headers are compared without case or extra spaces, and SQL Server's unique index ignores case:
+        # two entries that differ only that way would be one row there and two in SQLite.
+        sources = [" ".join(m[0].lower().split()) for m in entry["column_map"]]
         assert len(sources) == len(set(sources)), name
         mapped = {m[1] for m in entry["column_map"]}
         assert mapped <= CANONICAL_FIELDS, (name, mapped - CANONICAL_FIELDS)
