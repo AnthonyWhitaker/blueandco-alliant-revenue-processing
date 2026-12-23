@@ -16,6 +16,8 @@ class Settings:
     log_level: str
     # Built React app to serve (frontend/dist). None = API only (local dev runs Vite).
     static_dir: Path | None
+    # Add the built-in suppliers a database doesn't have yet at startup (engine/supplier_catalog.py).
+    seed_suppliers: bool
 
 
 # MAX_UPLOAD_MB defaults to 200, Streamlit's default per-file limit, so nothing the legacy
@@ -27,4 +29,5 @@ def load_settings() -> Settings:
         max_upload_bytes=int(os.environ.get("MAX_UPLOAD_MB", "200")) * 1024 * 1024,
         log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         static_dir=Path(static) if (static := os.environ.get("STATIC_DIR", "frontend/dist")) else None,
+        seed_suppliers=os.environ.get("SEED_SUPPLIERS", "1").strip().lower() not in ("0", "false", "no", "off"),
     )

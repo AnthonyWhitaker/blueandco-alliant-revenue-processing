@@ -24,6 +24,12 @@ def fresh_member_search(monkeypatch):
     member_search.clear()
 
 
+@pytest.fixture(autouse=True)
+def no_built_in_suppliers(monkeypatch):
+    """The API under test starts with only the suppliers a test creates, not the built-in catalog."""
+    monkeypatch.setenv("SEED_SUPPLIERS", "0")
+
+
 @pytest.fixture
 def conn(tmp_path, monkeypatch):
     monkeypatch.delenv("AZURE_SQL_CONNECTION_STRING", raising=False)

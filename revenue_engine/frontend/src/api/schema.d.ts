@@ -798,6 +798,22 @@ export interface components {
        * @description JSON object of the tab to read per file name, e.g. {"March.xlsx": "Detail"}. Only needed after a 422 whose `sheet_choices` lists workbooks where several tabs hold the supplier's columns; otherwise the tab is found automatically.
        */
       sheets?: string | null;
+      /**
+       * Columns
+       * @description JSON object, per file name, of the file's column header to read a field from, e.g. {"March.xlsx": {"fee_amount": "Shareback Amount"}}. Only needed after a 422 whose `column_choices` lists files with no column for the fee or the customer; they apply to this job only unless `remember_columns` is set.
+       */
+      columns?: string | null;
+      /**
+       * Remember Columns
+       * @description Also add `columns` to the supplier's column map, for later files.
+       * @default false
+       */
+      remember_columns?: boolean;
+      /**
+       * Confirmed Fee Total
+       * @description The `fee_total` of a 422 `fee_total_check`, to process the file although the fee read through `columns` doesn't equal the deposit.
+       */
+      confirmed_fee_total?: number | null;
     };
     /** Body_import_ledger_api_ledger_imports_post */
     Body_import_ledger_api_ledger_imports_post: {
@@ -865,6 +881,45 @@ export interface components {
        * @default 0
        */
       header_row?: number;
+    };
+    /**
+     * ColumnChoice
+     * @description An uploaded file with no column for a required field: the user matches its columns
+     *     (POST /jobs, form field `columns`) or uploads another file.
+     */
+    ColumnChoice: {
+      /** File Name */
+      file_name: string;
+      /** Sheet */
+      sheet?: string | null;
+      /** Sheets */
+      sheets: string[];
+      /** Headers */
+      headers: string[];
+      /** Found */
+      found: {
+        [key: string]: string;
+      };
+      /** Missing */
+      missing: (
+        | 'customer_name'
+        | 'jde_number'
+        | 'process_date'
+        | 'city'
+        | 'state'
+        | 'zip'
+        | 'address'
+        | 'sales_amount'
+        | 'fee_amount'
+        | 'product_line'
+        | 'contract_number'
+        | 'entity_code_hint'
+        | 'account_id_hint'
+      )[][];
+      /** Expected */
+      expected: {
+        [key: string]: string[];
+      };
     };
     /** ColumnMapping */
     ColumnMapping: {
@@ -1072,6 +1127,21 @@ export interface components {
       renamed_allocation_refs: number;
       /** Notices */
       notices: components['schemas']['Notice'][];
+    };
+    /**
+     * FeeTotalCheck
+     * @description The fee total read through columns matched at upload, to be confirmed (POST /jobs, form field
+     *     `confirmed_fee_total`) because it doesn't equal the deposit.
+     */
+    FeeTotalCheck: {
+      /** Fee Total */
+      fee_total: number;
+      /** Deposit Amount */
+      deposit_amount?: number | null;
+      /** Row Count */
+      row_count: number;
+      /** Unreadable Amounts */
+      unreadable_amounts: number;
     };
     /** FieldError */
     FieldError: {
@@ -1548,6 +1618,9 @@ export interface components {
       errors?: components['schemas']['FieldError'][] | null;
       /** Sheet Choices */
       sheet_choices?: components['schemas']['SheetChoice'][] | null;
+      /** Column Choices */
+      column_choices?: components['schemas']['ColumnChoice'][] | null;
+      fee_total_check?: components['schemas']['FeeTotalCheck'] | null;
     };
     /**
      * Reconciliation

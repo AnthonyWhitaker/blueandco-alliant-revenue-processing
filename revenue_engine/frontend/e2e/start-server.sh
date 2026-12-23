@@ -13,6 +13,7 @@ export REVENUE_UPLOAD_DIR="$DATA_DIR/uploads"
 export REVENUE_OUTPUT_DIR="$DATA_DIR/outputs"
 export STATIC_DIR="frontend/dist"
 export LOG_LEVEL="${LOG_LEVEL:-WARNING}"
+export SEED_SUPPLIERS=0   # only the synthetic suppliers from seed_e2e.py
 unset AZURE_SQL_CONNECTION_STRING
 
 "$PYTHON" scripts/seed_e2e.py "$DATA_DIR"

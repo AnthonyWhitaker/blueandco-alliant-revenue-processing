@@ -136,6 +136,21 @@ IF NOT EXISTS (SELECT * FROM sys.indexes WHERE name = 'ix_member_search_signatur
 GO
 
 -- ---------------------------------------------------------------------------
+-- SUPPLIER CATALOG ENTRIES
+-- The built-in suppliers (engine/supplier_catalog.py) this database has
+-- already been offered — see schema.sql.
+-- ---------------------------------------------------------------------------
+IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'supplier_catalog_entry')
+BEGIN
+    CREATE TABLE supplier_catalog_entry (
+        id                      INT IDENTITY(1,1) PRIMARY KEY,
+        name                    NVARCHAR(500) NOT NULL UNIQUE,
+        offered_at              DATETIME2 NOT NULL DEFAULT GETUTCDATE()
+    );
+END
+GO
+
+-- ---------------------------------------------------------------------------
 -- SUPPLIER EXTRACTION RULES  (Tier C — pivot_allocation job_type)
 -- Declares WHERE to find each dollar total in an arbitrarily-shaped pivot /
 -- summary workpaper. Generalization of supplier_column_map for suppliers
@@ -320,6 +335,7 @@ BEGIN
         sha256                  NVARCHAR(64) NOT NULL,
         row_count               INT,
         sheet_name              NVARCHAR(500),
+        column_map_json         NVARCHAR(MAX),
         created_at              DATETIME2 NOT NULL DEFAULT GETUTCDATE()
     );
 END

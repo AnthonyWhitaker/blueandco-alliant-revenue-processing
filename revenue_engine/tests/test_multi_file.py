@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 from core import jobs
+from core.errors import ColumnChoiceRequiredError
 from engine.combine import assign_duplicate_groups
 from engine.gpo_key import load_gpo_key
 from engine.supplier_presets import apply_preset
@@ -93,8 +94,17 @@ def test_a_bad_file_names_itself_in_the_error(conn, sid, tmp_path):
     wb.active.append([1, 2])
     buf = BytesIO()
     wb.save(buf)
+    files = [xlsx(tmp_path, "a.xlsx", mock.ROWS[:2]), ("wrong.xlsx", buf.getvalue())]
+    # The upload is stopped so the columns can be matched (tests/test_column_choices.py) ...
+    with pytest.raises(ColumnChoiceRequiredError, match="^wrong.xlsx has no column"):
+        jobs.create_job(conn, sid, files, date(2026, 10, 15), timeframe="3Q26")
+    # ... and a file that goes wrong after upload still fails the job when it is read.
+    job = jobs.create_job(conn, sid, [files[0], xlsx(tmp_path, "wrong.xlsx", mock.ROWS[2:4])], date(2026, 10, 15),
+                          timeframe="3Q26")
+    stored = conn.execute("SELECT file_path FROM revenue_job_file WHERE job_id = ? ORDER BY id", (job.id,)).fetchall()
+    open(stored[1]["file_path"], "wb").write(buf.getvalue())
     with pytest.raises(ValueError, match="^wrong.xlsx: Required columns not found"):
-        run(conn, sid, [xlsx(tmp_path, "a.xlsx", mock.ROWS[:2]), ("wrong.xlsx", buf.getvalue())])
+        jobs.run_job(conn, job.id)
     # a.xlsx was processed before wrong.xlsx failed: none of its rows are left behind.
     assert conn.execute("SELECT COUNT(*) FROM revenue_row").fetchone()[0] == 0
     assert conn.execute("SELECT status FROM revenue_job").fetchone()[0] == "failed"

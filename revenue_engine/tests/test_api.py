@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from api.main import create_app
 
-from .conftest import FILE_NAME, make_supplier, write_supplier_file
+from .conftest import COLUMN_MAP, FILE_NAME, make_supplier, write_supplier_file
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -99,8 +99,12 @@ def test_upload_process_review_export(client, seeded, tmp_path):
 
 
 def test_failed_processing_is_reported_on_the_job(client, conn, tmp_path):
-    supplier_id = make_supplier(conn, column_map={"Nope": "fee_amount"})  # required columns missing
-    job = upload_job(client, supplier_id, tmp_path).json()
+    supplier_id = make_supplier(conn, column_map=COLUMN_MAP)
+    r = client.post(  # not a workbook: found out when it is read
+        "/api/jobs", files={"files": (FILE_NAME, b"not a spreadsheet", XLSX)},
+        data={"supplier_profile_id": str(supplier_id), "date_received": "2025-07-02"},
+    )
+    job = r.json()
     job = wait_for(lambda: client.get(f"/api/jobs/{job['id']}").json(),
                    lambda b: b["status"] not in ("uploaded", "processing"))
     assert job["status"] == "failed"

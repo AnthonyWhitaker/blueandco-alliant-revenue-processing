@@ -12,7 +12,8 @@ from datetime import date
 import pytest
 
 from core import column_maps, jobs, reviews, suppliers, tier_c
-from engine.file_reader import find_header_row
+from core.errors import ColumnChoiceRequiredError
+from engine.file_reader import find_header_row, read_supplier_file
 from engine.member_loader import create_member
 from models.column_maps import ColumnMappingInput
 from models.reviews import ReviewApproval
@@ -104,8 +105,15 @@ def test_report_with_several_customers_and_a_configured_header_row(conn, tmp_pat
 
 def test_report_without_a_fee_rate_says_what_to_set(conn, files, members):
     sid = _supplier(conn, "Lakeshore Fire Supply", REPORT_MAP)
-    with pytest.raises(ValueError, match="Set the supplier's fee rate"):
+    # At upload: stopped, with the fee as the one thing the file has no column for.
+    with pytest.raises(ColumnChoiceRequiredError) as raised:
         _run(conn, sid, files[samples.REPORT_NAME])
+    (choice,) = raised.value.files
+    assert choice["missing"] == [["fee_amount"]] and choice["found"]["sales_amount"] == "Extension"
+    # When read (a job uploaded before the supplier's settings changed):
+    profile = dict(conn.execute("SELECT * FROM supplier_profile WHERE id = ?", (sid,)).fetchone())
+    with pytest.raises(ValueError, match="Set the supplier's fee rate"):
+        read_supplier_file(str(files[samples.REPORT_NAME]), profile, conn)
 
 
 def test_one_matching_cell_does_not_move_the_header_row():

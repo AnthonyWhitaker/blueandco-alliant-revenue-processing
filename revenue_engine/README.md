@@ -93,10 +93,10 @@ Requires Python 3.12 and Node ≥ 22.22.2 (`frontend/.nvmrc`).
 cd revenue_engine
 make install                       # .venv with runtime + dev deps
 (cd frontend && npm ci)
-make seed                          # create data/revenue.db, seed Guerbet + Tier A/B suppliers
+make seed                          # create data/revenue.db with the built-in suppliers + Medline's mock GPO key
 ```
 
-Optionally load real reference data while seeding Guerbet:
+Optionally load real reference data (and link Guerbet's known aliases):
 
 ```bash
 .venv/bin/python scripts/seed_guerbet.py \
@@ -218,17 +218,23 @@ Fake examples of each are in `samples/layouts/` (`python scripts/make_layout_sam
 - **Wide item-level detail** (`Brightwell Labs … Ledger.xlsx`). An ordinary row-level file: map the columns, the lines roll up per facility and month. Wrapped headers (line breaks inside the header cell) match the same mapping.
 - **Bank deposit files** (`Northwind Dental … Ledger.csv`, one ACH credit; `Bank Transaction Search ….xlsx`, two rows per deposit and several payors). They have no facilities, so the supplier is a `pivot_allocation` (Tier C) supplier: add an extraction rule with method `header_column_sum`, **Column header** `Amount` and **Only rows mentioning** the payor name as the bank writes it (e.g. `NORTHWIND DENTAL`), then allocation rules for who receives the money. A row's description line counts as part of the row. A file that never mentions the payor books nothing and logs an error on the job. CSV files work for Tier C suppliers too.
 
-### Via config (`engine/supplier_presets.py`)
+### Via config (`engine/supplier_catalog.py`)
 
-A supplier is a profile plus a column map. Add a dict like `MEDLINE` to `engine/supplier_presets.py` and run `scripts/seed_admin_fee_suppliers.py` (part of `make seed`). Relevant profile settings:
+A supplier is a profile plus a column map. The built-in ones are the entries of `CATALOG` in `engine/supplier_catalog.py`, and **the app adds the ones its database doesn't have yet every time it starts** (`add_missing_suppliers` in `engine/supplier_presets.py`). To add a supplier in every environment: append an entry (the file's docstring has a template), test it locally, deploy. There is no seed step to run against the database.
 
-- `identity_mode`: `member_match` (default), `gpo_key` (verify the GPO ID against a key file; load it with `--gpo-key`, `scripts/load_gpo_key.py`, or Admin › Suppliers › Edit) or `gpo_key_then_member` (see Identity modes above). The seed switches a preset to a key mode only once its key has loaded; a key without the ZIP column is loaded street-only. At startup the API logs a warning for any supplier in a key mode with no key.
+- Entries are only ever added. A supplier that already exists is left exactly as it is, so settings changed in Admin are kept, and a later change to an existing entry does not reach a database that already has that supplier: make it in Admin › Suppliers / Column Maps.
+- Each entry is offered to a database once (table `supplier_catalog_entry`), so a supplier renamed in Admin does not come back under its catalog name.
+- `SEED_SUPPLIERS=0` turns this off (the tests and the Playwright suite use it). `scripts/seed_suppliers.py` does the same thing from the command line, for a database the app hasn't started on.
+
+Relevant profile settings:
+
+- `identity_mode`: `member_match` (default), `gpo_key` (verify the GPO ID against a key file; load it with `scripts/seed_admin_fee_suppliers.py --gpo-key`, `scripts/load_gpo_key.py`, or Admin › Suppliers › Edit) or `gpo_key_then_member` (see Identity modes above). A supplier is switched to a key mode only once its key has loaded (the catalog adds it in `member_match`); a key without the ZIP column is loaded street-only. At startup the API logs a warning for any supplier in a key mode with no key.
 - Matching thresholds: `fuzzy_*_threshold`, `fuzzy_strong_name_threshold`, `fuzzy_street_name_threshold`, `auto_match_min_confidence`, `gpo_id_min_name_score` (Admin › Suppliers › Edit › Fee rate and matching thresholds). Medline's preset is `member_match` for now.
 - `volume_mode`: `sum` (default) or `blank` (Volume left empty, for files that carry revenue only)
 - `contract_id`: written to every Upload row's Contract ID (a contract number or a Salesforce ID)
 - `skip_rows_where_col_null`: strips summary/total rows. Pick a column only summary rows leave blank, so a data row with a gap isn't stripped.
 
-`ROLLED_UP_PLACEHOLDER` is a stub for a supplier that hasn't sent a sample yet (`--include-placeholders`).
+`ROLLED_UP_PLACEHOLDER` (`engine/supplier_presets.py`) is a stub for a supplier that hasn't sent a sample yet; it is not in the catalog (`scripts/seed_admin_fee_suppliers.py --include-placeholders` adds it).
 
 ---
 
@@ -285,7 +291,7 @@ The DB schema is designed to be migrated to Azure SQL (the purchasing app's DB) 
 
 ## Onboarded Suppliers (as of this pass)
 
-In addition to Guerbet, `scripts/seed_tier_ab_suppliers.py` configures:
+In addition to Guerbet and Medline, `engine/supplier_catalog.py` configures:
 
 - **Tier A** (exact-match fast path via a supplier-provided Premier/Alliant
   Entity Code or Salesforce Account ID — `MemberMatcher` steps 0 and 2, ahead of

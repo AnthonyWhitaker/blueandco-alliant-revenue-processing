@@ -1,20 +1,25 @@
 """
-Declarative supplier configurations for admin-fee suppliers.
+Writing supplier configurations to the database.
 
-Adding a supplier is a config change: a profile (supplier_profile columns)
-plus a column map (raw header -> canonical field). apply_preset() writes one
-to the database; scripts/seed_admin_fee_suppliers.py applies them all. The
-same settings can be edited afterwards in Admin > Suppliers / Column Maps.
+A supplier is a profile (supplier_profile columns) plus a column map (raw
+header -> canonical field). The built-in ones are listed in
+engine/supplier_catalog.py; add_missing_suppliers() adds those a database
+doesn't have yet, and the API runs it at startup. The same settings can be
+edited afterwards in Admin > Suppliers / Column Maps.
 
 Profile keys not given fall back to the supplier_profile column defaults.
 """
 
+import logging
 from dataclasses import dataclass, field
 from typing import Optional
 
 from .constants import IDENTITY_MEMBER_MATCH, KEY_IDENTITY_MODES
 from .db import execute_insert_ignore, execute_upsert
 from .gpo_key import KeyFileError, load_gpo_key, without_missing_zip
+from .supplier_catalog import CATALOG, MEDLINE
+
+log = logging.getLogger(__name__)
 
 # Every supplier_profile column a preset may set.
 _PROFILE_FIELDS = [
@@ -27,39 +32,6 @@ _DEFAULTS = {
     "revenue_type": "Admin Fee", "keep_return_default": "Keep", "header_row": 0,
     "payment_id_source": "ledger", "job_type": "row_level", "requires_manual_confirmation": 0,
     "identity_mode": "member_match", "volume_mode": "sum",
-}
-
-MEDLINE = {
-    "profile": dict(
-        name="Medline",
-        description="Medline — item-level invoice lines (one row per invoice line). Facilities are matched to "
-                    "members by GPO ID, Medline account number history and name/location (member matching); "
-                    "lines roll up to one row per facility per month (Volume = extended price, Total Revenue = "
-                    "GPO fee). Switch identity_mode to gpo_key to verify GPO IDs against a loaded GPO key instead.",
-        contract_id="AL-DS-001",
-        payor_filter_name="Medline",
-        # Only the grand-total row at the bottom has no invoice number. (Not the account number: an
-        # invoice line missing its account number must reach the exceptions report, not be stripped.)
-        skip_rows_where_col_null="InvoiceNumber",
-        # What Medline runs today. gpo_key verification is built and tested, but not switched on yet.
-        identity_mode="member_match",
-        volume_mode="sum",
-    ),
-    # Headers of the mock file (scripts/make_medline_mock.py), modelled on Medline's 22-column file.
-    # TODO(real data): confirm against a real Medline file.
-    "column_map": [
-        ("Medline Account #", "jde_number"),
-        ("Account Name", "customer_name"),
-        ("Account Street", "address"),
-        ("Account City", "city"),
-        ("Account State", "state"),
-        ("Account Zip", "zip"),
-        ("GPO ID", "entity_code_hint"),
-        ("InvoiceDate", "process_date"),
-        ("Extended Price Amount", "sales_amount"),
-        ("GPO Fee Amount", "fee_amount"),
-        ("ProductDivisionCode", "product_line"),
-    ],
 }
 
 # TODO(real data): second supplier whose file is already rolled up by facility.
@@ -108,12 +80,12 @@ def apply_preset(conn: object, preset: dict) -> int:
     )
     conn.commit()
     supplier_id = conn.execute("SELECT id FROM supplier_profile WHERE name = ?", (profile["name"],)).fetchone()["id"]
-    for source_col, canonical in preset["column_map"]:
+    for source_col, canonical, *required in preset["column_map"]:      # the required flag is optional
         execute_insert_ignore(
             conn,
-            "INSERT OR IGNORE INTO supplier_column_map (supplier_profile_id, source_column, canonical_field) "
-            "VALUES (?, ?, ?)",
-            (supplier_id, source_col, canonical),
+            "INSERT OR IGNORE INTO supplier_column_map "
+            "(supplier_profile_id, source_column, canonical_field, is_required) VALUES (?, ?, ?, ?)",
+            (supplier_id, source_col, canonical, 1 if required and required[0] else 0),
         )
     conn.commit()
     return supplier_id
@@ -169,3 +141,34 @@ def seed_presets(conn: object, presets: list[dict], gpo_key_path: Optional[str] 
             result.held_back.append(name)
     conn.commit()
     return result
+
+
+def _name_key(name: str) -> str:
+    """Supplier names compare without case or outer spaces, as SQL Server's unique index does."""
+    return name.strip().casefold()
+
+
+def add_missing_suppliers(conn: object, catalog: Optional[list[dict]] = None) -> list[str]:
+    """
+    Add each catalog supplier this database has not been offered yet. Returns the names added.
+
+    A supplier is offered once per database (supplier_catalog_entry remembers it) and never
+    overwritten: one that already exists by name is left exactly as it is, so settings edited in
+    Admin are kept, and a supplier renamed in Admin does not come back under its catalog name.
+    A supplier whose entry is in a GPO key mode is added in member_match, as it has no key yet.
+    """
+    catalog = CATALOG if catalog is None else catalog
+    offered = {_name_key(r["name"]) for r in conn.execute("SELECT name FROM supplier_catalog_entry").fetchall()}
+    existing = {_name_key(r["name"]) for r in conn.execute("SELECT name FROM supplier_profile").fetchall()}
+    new = [p for p in catalog if _name_key(p["profile"]["name"]) not in offered]
+    missing = [p for p in new if _name_key(p["profile"]["name"]) not in existing]
+
+    result = seed_presets(conn, missing)
+    for name in result.held_back:
+        log.warning("supplier %r was added in member_match: its catalog entry is in a GPO key mode, "
+                    "which needs a GPO key loaded first (Admin > Suppliers)", name)
+    for preset in new:
+        execute_insert_ignore(
+            conn, "INSERT OR IGNORE INTO supplier_catalog_entry (name) VALUES (?)", (preset["profile"]["name"],))
+    conn.commit()
+    return [p["profile"]["name"] for p in missing]

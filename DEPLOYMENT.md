@@ -62,7 +62,7 @@ There is still no CI service (decision: keep `deploy.sh`). The steps are unchang
 2. ACR (unchanged). **New:** the first time it runs, it copies the current `revenue-engine:latest`, the last Streamlit image, to `revenue-engine:streamlit-legacy` so it remains a rollback target.
 3. `az acr build`, now tagged **`:latest` and `:<git sha>`**. `:latest` is still what the Container App runs, as before (fixes F6: there's now a versioned tag to roll back to).
 4. Bicep (unchanged template). `allowedIpRanges` is now passed from `ALLOWED_IP_RANGES`; `deploy.sh` previously couldn't set it.
-5. Schema init and seed (unchanged commands; they work in the new image).
+5. Schema init. Suppliers are no longer seeded here: the app adds the built-in suppliers its database doesn't have yet when it starts (`engine/supplier_catalog.py`).
 6. Summary, now including the image tag and the rollback command.
 
 **Ingress warning (F14):** if `ALLOWED_IP_RANGES` is unset, the script warns and deploys with public ingress. The image now serves a scriptable REST API, which is a bigger exposure than the Streamlit UI, and there is no authentication yet. This is acceptable for demo deploys only; restore an IP allowlist or add auth before real use.
@@ -81,6 +81,7 @@ The full diff is in the commit `ci: build the React app into the image and harde
 | `MAX_UPLOAD_MB` | optional | runtime | `api/settings.py` | New. Default 200, Streamlit's per-file limit. |
 | `MEMBER_SEARCH_RECHECK_SECONDS` | optional | runtime | `core/member_search.py` | Default 15. The member search is answered from memory; this is how often it checks the member table for changes made outside the API process (scripts). The API's own member changes show at once. |
 | `CORS_ALLOW_ORIGINS` | optional | runtime | `api/settings.py` | New. Comma-separated origins. Empty (default) = same-origin only. |
+| `SEED_SUPPLIERS` | optional | runtime | `api/settings.py` | Default on: at startup the app adds the built-in suppliers (`engine/supplier_catalog.py`) its database doesn't have yet, and leaves existing ones as they are. `0` turns it off. |
 | `LOG_LEVEL` | optional | runtime | `api/settings.py` | New. Default `INFO`. Logs go to stdout and then to Log Analytics, as before. |
 | `STATIC_DIR` | Dockerfile (`/app/frontend/dist`) | runtime | `api/spa.py` | New. Built SPA to serve. Empty = API only. |
 | `VITE_API_BASE_URL` | not set | **build-time, public** | frontend | Only for a cross-origin API. Never put a secret here. |

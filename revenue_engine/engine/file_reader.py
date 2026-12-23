@@ -118,11 +118,15 @@ def _mapped_fields(row: list, col_map: dict[str, str], patterns: list[tuple[str,
 
 def find_header_row(
     rows: list[list], configured: int, col_map: dict[str, str], patterns: list[tuple[str, str]],
+    chosen: frozenset[str] = frozenset(),
 ) -> int:
     """
     The 0-based row that holds the table's column headers: the configured row unless another
     of *rows* holds more of the supplier's mapped columns. Report-style sheets put titles,
     dates and totals above the table, and how many can change from one file to the next.
+
+    chosen: normalized headers a person picked at upload. They are header text for certain, so
+            the row holding the most of them wins when the mapped columns don't settle it.
     """
     scores = [len(_mapped_fields(row, col_map, patterns)) for row in rows]
     configured_score = scores[configured] if configured < len(scores) else 0
@@ -130,7 +134,24 @@ def find_header_row(
     # One matching cell is not enough to move the header: a title can contain a mapped word.
     if best > configured_score and best >= min(2, len(set(col_map.values()) | {c for _, c in patterns})):
         return scores.index(best)
+    if chosen:
+        hits = [sum(1 for c in row if c is not None and _normalize_col(_cell_text(c)) in chosen) for row in rows]
+        if max(hits, default=0) > (hits[configured] if configured < len(hits) else 0):
+            return hits.index(max(hits))
     return configured
+
+
+def guess_header_row(rows: list[list]) -> Optional[int]:
+    """
+    The row that looks most like column headers when none of the supplier's mapped columns is on
+    the sheet: the first row with the most text cells (two at least) and nothing but text.
+    """
+    best, best_count = None, 1
+    for i, row in enumerate(rows):
+        cells = [c for c in row if c is not None and str(c).strip()]
+        if len(cells) > best_count and all(isinstance(c, str) for c in cells):
+            best, best_count = i, len(cells)
+    return best
 
 
 def _is_csv(file_path: str) -> bool:
@@ -190,7 +211,8 @@ class SheetChoice:
         return len(self.candidates) > 1
 
 
-def choose_sheet(file_path: str, supplier_profile_id: int, configured: Optional[str], conn: object) -> SheetChoice:
+def choose_sheet(file_path: str, supplier_profile_id: int, configured: Optional[str], conn: object,
+                 chosen: Optional[dict[str, str]] = None) -> SheetChoice:
     """
     The tab to read from a supplier file.
 
@@ -199,6 +221,8 @@ def choose_sheet(file_path: str, supplier_profile_id: int, configured: Optional[
     by how many of the supplier's mapped columns its best row holds. The highest score wins; tabs
     that tie (one tab per month, say) are returned as candidates for a person to choose from.
     With one visible tab, or no tab holding any mapped column, it is the first visible tab.
+
+    chosen: {normalized header: canonical field} picked at upload, scored like mapped columns.
     """
     if _is_csv(file_path):
         return SheetChoice(0)
@@ -217,7 +241,7 @@ def choose_sheet(file_path: str, supplier_profile_id: int, configured: Optional[
 
     candidates: list[str] = []
     if len(visible) > 1:
-        col_map = load_supplier_column_map(conn, supplier_profile_id)
+        col_map = {**load_supplier_column_map(conn, supplier_profile_id), **(chosen or {})}
         patterns = load_supplier_column_map_patterns(conn, supplier_profile_id)
         try:
             peeked = _peek_tabs(file_path, visible)
@@ -391,14 +415,156 @@ def read_xlsx_streaming(
     return df
 
 
+def _normalize_chosen(columns: Optional[dict[str, str]]) -> dict[str, str]:
+    """{canonical field: header} as picked at upload -> {normalized header: canonical field}."""
+    return {_normalize_col(header): canonical for canonical, header in (columns or {}).items()
+            if header and str(header).strip()}
+
+
+def _with_chosen(
+    col_map: dict[str, str], patterns: list[tuple[str, str]], chosen: dict[str, str], headers: list,
+) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """
+    The supplier's column map with the columns chosen at upload laid over it. A chosen column counts
+    only in a file that has it (a job can combine files with different layouts), and there it is the
+    only source of its field: the supplier's own entries for that field are left out.
+    """
+    present = {_normalize_col(str(h)) for h in headers}
+    active = {norm: canonical for norm, canonical in chosen.items() if norm in present}
+    if not active:
+        return col_map, patterns
+    taken = set(active.values())
+    return ({**{k: v for k, v in col_map.items() if v not in taken}, **active},
+            [(sub, canonical) for sub, canonical in patterns if canonical not in taken])
+
+
+def _match_columns(
+    headers: list, col_map: dict[str, str], patterns: list[tuple[str, str]],
+) -> tuple[dict, set[str]]:
+    """
+    ({raw column: canonical field}, canonical fields found). Exact matches take priority; a raw
+    column that isn't one falls back to "contains:" pattern rules (e.g. Labcorp's fee column name
+    embeds the quarter/year and changes every file, so an exact-name map can't cover every period).
+    """
+    rename: dict = {}
+    found: set[str] = set()
+    for raw_col in headers:
+        norm = _normalize_col(str(raw_col))
+        if norm in col_map:
+            rename[raw_col] = col_map[norm]
+            found.add(col_map[norm])
+            continue
+        for substring, canonical in patterns:
+            if canonical in found:
+                continue
+            if substring in norm:
+                rename[raw_col] = canonical
+                found.add(canonical)
+                break
+    return rename, found
+
+
+def required_field_groups(found: set[str], fee_rate: object) -> list[list[str]]:
+    """
+    What a file still needs before it can be read, as groups of canonical fields: one field of each
+    group is enough. The fee (or, for a supplier with a fee rate, the sales it is worked out from),
+    and something that identifies the customer.
+    """
+    from .constants import CANONICAL_FEE_AMOUNT, CANONICAL_SALES_AMOUNT, REQUIRED_IDENTITY_FIELDS_ANY
+    missing: list[list[str]] = []
+    fee_fields = [CANONICAL_FEE_AMOUNT] + ([CANONICAL_SALES_AMOUNT] if fee_rate else [])
+    if not any(f in found for f in fee_fields):
+        missing.append(fee_fields)
+    if not any(f in found for f in REQUIRED_IDENTITY_FIELDS_ANY):
+        missing.append(list(REQUIRED_IDENTITY_FIELDS_ANY))
+    return missing
+
+
+@dataclass(frozen=True)
+class ColumnCheck:
+    """A file's column headers held against the supplier's column map, without reading its rows."""
+
+    sheet: Optional[str]                    # the tab looked at (None: a CSV)
+    sheets: list[str]                       # the workbook's visible tabs, in tab order
+    header_row: int                         # 0-based row the headers are on
+    headers: list[str]                      # the headers on that row, as written (blank cells left out)
+    found: dict[str, str]                   # canonical field -> the header it is read from
+    missing: list[list[str]]                # required_field_groups() not covered; empty: the file can be read
+    not_in_file: list[str]                  # headers chosen at upload that this tab doesn't have
+
+
+def check_columns(
+    file_path: str,
+    supplier_profile: dict,
+    conn: object,
+    sheet: Optional[str] = None,
+    columns: Optional[dict[str, str]] = None,
+) -> ColumnCheck:
+    """
+    Find a file's table like read_supplier_file_detailed does (tab, header row, column map, the
+    columns chosen at upload) and say which required fields it has no column for. Only the top of
+    the sheet is read. When no mapped column is anywhere on it, the headers are the row that looks
+    most like a header row, so a person can match them by hand.
+
+    Raises when the file cannot be opened, or when tabs tie (ValueError, as when reading).
+    """
+    supplier_id = supplier_profile["id"]
+    header_row = supplier_profile.get("header_row") or 0
+    col_map = load_supplier_column_map(conn, supplier_id)
+    patterns = load_supplier_column_map_patterns(conn, supplier_id)
+    chosen = _normalize_chosen(columns)
+
+    sheets: list[str] = []
+    if sheet and not _is_csv(file_path):
+        sheet_name: Union[str, int] = sheet
+        sheets = list_sheets(file_path)
+    else:
+        choice = choose_sheet(file_path, supplier_id, supplier_profile.get("sheet_name"), conn, chosen)
+        if choice.ambiguous:
+            raise ValueError(sheet_choice_message(choice.candidates))
+        sheet_name, sheets = choice.sheet, choice.sheets
+
+    rows = peek_rows(file_path, sheet_name)
+    header_row = find_header_row(rows, header_row, {**col_map, **chosen}, patterns, frozenset(chosen))
+
+    def held(index: int) -> tuple[list[str], dict, set[str]]:
+        raw = tuple(rows[index]) if index < len(rows) else ()
+        width = len(raw)
+        while width and (raw[width - 1] is None or not str(raw[width - 1]).strip()):
+            width -= 1
+        names = [n for n, v in zip(_header_names(raw, width), raw) if v is not None and str(v).strip()]
+        rename, found = _match_columns(names, *_with_chosen(col_map, patterns, chosen, names))
+        return names, rename, found
+
+    headers, rename, found = held(header_row)
+    if not found:
+        guess = guess_header_row(rows)
+        if guess is not None and guess != header_row:
+            header_row = guess
+            headers, rename, found = held(header_row)
+
+    present = {_normalize_col(h) for h in headers}
+    return ColumnCheck(
+        sheet=None if _is_csv(file_path) else (sheet_name if isinstance(sheet_name, str) else None),
+        sheets=sheets,
+        header_row=header_row,
+        headers=headers,
+        found={canonical: str(raw) for raw, canonical in rename.items()},
+        missing=required_field_groups(found, supplier_profile.get("fee_rate")),
+        not_in_file=[header for header in (columns or {}).values()
+                     if header and str(header).strip() and _normalize_col(header) not in present],
+    )
+
+
 def read_supplier_file(
     file_path: str,
     supplier_profile: dict,
     conn: object,
     sheet: Optional[str] = None,
+    columns: Optional[dict[str, str]] = None,
 ) -> tuple[pd.DataFrame, list[str]]:
     """Like read_supplier_file_detailed, without the dropped rows or the source row column."""
-    result = read_supplier_file_detailed(file_path, supplier_profile, conn, sheet)
+    result = read_supplier_file_detailed(file_path, supplier_profile, conn, sheet, columns)
     return result.df.drop(columns=[SOURCE_ROW_COL]), result.warnings
 
 
@@ -407,6 +573,7 @@ def read_supplier_file_detailed(
     supplier_profile: dict,
     conn: object,
     sheet: Optional[str] = None,
+    columns: Optional[dict[str, str]] = None,
 ) -> ReadResult:
     """
     Read a raw supplier file and return:
@@ -414,6 +581,8 @@ def read_supplier_file_detailed(
 
     sheet: the tab to read, when a person chose it at upload. Otherwise the tab is found
            (choose_sheet); a workbook where several tabs fit equally is refused.
+    columns: {canonical field: header} a person matched at upload, for a file whose headers the
+             supplier's column map doesn't cover. Laid over the column map for this read only.
 
     df_canonical: DataFrame with canonical field names as columns.
                   Only canonical columns that exist in the file are present.
@@ -431,12 +600,13 @@ def read_supplier_file_detailed(
     warnings: list[str] = []
     col_map = load_supplier_column_map(conn, supplier_id)
     col_map_patterns = load_supplier_column_map_patterns(conn, supplier_id)
+    chosen = _normalize_chosen(columns)
 
     if sheet and not _is_csv(file_path):
         sheet_name: Union[str, int] = sheet
         warnings.append(f"Read tab '{sheet}', chosen at upload.")
     else:
-        choice = choose_sheet(file_path, supplier_id, supplier_profile.get("sheet_name"), conn)
+        choice = choose_sheet(file_path, supplier_id, supplier_profile.get("sheet_name"), conn, chosen)
         if choice.ambiguous:
             raise ValueError(sheet_choice_message(choice.candidates))
         sheet_name = choice.sheet
@@ -449,7 +619,8 @@ def read_supplier_file_detailed(
             top_rows = peek_rows(file_path, sheet_name)
         except Exception:
             top_rows = []      # unreadable: the read below reports why
-        found_row = find_header_row(top_rows, header_row, col_map, col_map_patterns)
+        found_row = find_header_row(top_rows, header_row, {**col_map, **chosen}, col_map_patterns,
+                                    frozenset(chosen))
         if found_row != header_row:
             warnings.append(
                 f"Column headers found on row {found_row + 1} of the sheet, not row {header_row + 1} "
@@ -517,26 +688,13 @@ def read_supplier_file_detailed(
             dropped = df[~keep].assign(**{DROP_REASON_COL: f"blank '{skip_col}'"})
             df = df[keep]
 
-    # Map raw columns → canonical names. Exact matches take priority; if a
-    # raw column isn't an exact match, fall back to "contains:" pattern
-    # rules (e.g. Labcorp's fee column name embeds the quarter/year and
-    # changes every file, so an exact-name map can't cover every period).
-    rename = {}
-    found_canonical: set[str] = set()
-    for raw_col in df.columns:
-        norm = _normalize_col(str(raw_col))
-        if norm in col_map:
-            canonical = col_map[norm]
-            rename[raw_col] = canonical
-            found_canonical.add(canonical)
-            continue
-        for substring, canonical in col_map_patterns:
-            if canonical in found_canonical:
-                continue
-            if substring in norm:
-                rename[raw_col] = canonical
-                found_canonical.add(canonical)
-                break
+    # Map raw columns → canonical names: the supplier's column map, with the
+    # columns matched at upload (if any) laid over it.
+    col_map, col_map_patterns = _with_chosen(col_map, col_map_patterns, chosen, list(df.columns))
+    rename, found_canonical = _match_columns(list(df.columns), col_map, col_map_patterns)
+    for raw_col, canonical in rename.items():
+        if _normalize_col(str(raw_col)) in chosen:
+            warnings.append(f"Column '{raw_col}' read as {canonical}, matched at upload.")
 
     # Keep original columns with 'raw_' prefix, add canonical columns
     df_out = df.copy()

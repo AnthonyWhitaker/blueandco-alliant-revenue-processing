@@ -59,6 +59,13 @@ import { queryKeys } from '@/queries/keys';
 import { metaQuery } from '@/queries/reference';
 import { extractionRulesQuery, suppliersQuery, type Supplier } from '@/queries/suppliers';
 
+import {
+  type ColumnChoices,
+  columnErrors,
+  columnsPayload,
+  withColumnChoices,
+} from './columnChoices';
+import { ColumnMatching } from './ColumnMatching';
 import { JobDetailsModal } from './JobDetails';
 
 const RECENT_LIMIT = 20;
@@ -153,6 +160,32 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
     return Object.keys(errors).length === 0;
   };
 
+  // Asked for only after the server finds a file with no column for the fee or the customer.
+  const [columnState, setColumnState] = useState<ColumnChoices | null>(null);
+  const columns = columnState?.supplierId === values.supplier_id ? columnState : null;
+  const columnFiles = (columns?.files ?? []).filter((c) =>
+    files.some((f) => f.name === c.file_name),
+  );
+  const checkColumns = () => {
+    if (!columns) return true;
+    const errors = columnErrors(columns, columnFiles);
+    const totalError =
+      columns.totalCheck && !columns.totalAccepted
+        ? 'Tick this to process the file with this total'
+        : null;
+    setColumnState({ ...columns, errors, totalError });
+    return Object.keys(errors).length === 0 && !totalError;
+  };
+  /** Tabs picked for either question, by file name. */
+  const sheetChoices = {
+    ...Object.fromEntries(tabWorkbooks.map((w) => [w.file_name, tabs?.chosen[w.file_name]])),
+    ...Object.fromEntries(
+      columnFiles
+        .filter((c) => columns?.tabs[c.file_name])
+        .map((c) => [c.file_name, columns?.tabs[c.file_name]]),
+    ),
+  };
+
   const submit = useMutation({
     meta: { handlesErrors: true },
     mutationFn: (v: UploadValues) =>
@@ -172,14 +205,11 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
                     ),
                   )
                 : null,
-            sheets:
-              tabWorkbooks.length > 0
-                ? JSON.stringify(
-                    Object.fromEntries(
-                      tabWorkbooks.map((w) => [w.file_name, tabs?.chosen[w.file_name]]),
-                    ),
-                  )
-                : null,
+            sheets: Object.keys(sheetChoices).length > 0 ? JSON.stringify(sheetChoices) : null,
+            columns: columns ? columnsPayload(columns, columnFiles) : null,
+            remember_columns: Boolean(columns?.remember) && columnFiles.length > 0,
+            confirmed_fee_total:
+              columns?.totalCheck && columns.totalAccepted ? columns.totalCheck.fee_total : null,
           },
           bodySerializer: formData,
         }),
@@ -201,6 +231,21 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
         });
         return;
       }
+      const problem = error instanceof ApiError ? error.problem : null;
+      if (problem?.column_choices?.length) {
+        // Not a failure either: the file's columns are matched in the form.
+        setColumnState(withColumnChoices(columns, v.supplier_id, problem.column_choices));
+        return;
+      }
+      if (problem?.fee_total_check && columns) {
+        setColumnState({
+          ...columns,
+          totalCheck: problem.fee_total_check,
+          totalAccepted: false,
+          totalError: null,
+        });
+        return;
+      }
       setFormError(applyServerErrors(form, error));
     },
   });
@@ -213,11 +258,13 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
           setFormError(null);
           const totalsOk = checkManualTotals();
           const tabsOk = checkTabs();
-          if (totalsOk && tabsOk) submit.mutate(v);
+          const columnsOk = checkColumns();
+          if (totalsOk && tabsOk && columnsOk) submit.mutate(v);
         },
         () => {
           checkManualTotals();
           checkTabs();
+          checkColumns();
         },
       )}
     >
@@ -359,6 +406,15 @@ function UploadForm({ files, suppliers, inference, onSubmitted }: UploadFormProp
               </SimpleGrid>
             </Stack>
           </Fieldset>
+        )}
+        {columns && columnFiles.length > 0 && (
+          <ColumnMatching
+            state={columns}
+            files={columnFiles}
+            supplierName={selected?.name ?? 'the supplier'}
+            fileCount={files.length}
+            onChange={setColumnState}
+          />
         )}
         {selected && (
           <Text size="sm">
@@ -775,8 +831,8 @@ export function UploadPage() {
           Add one in{' '}
           <Anchor component={Link} to={routes.admin.suppliers} inherit>
             Admin › Suppliers
-          </Anchor>{' '}
-          (Guerbet is pre-seeded by <code>scripts/seed_guerbet.py</code>).
+          </Anchor>
+          .
         </EmptyState>
       </>
     );

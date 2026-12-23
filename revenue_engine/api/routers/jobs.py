@@ -65,10 +65,24 @@ def create_job(
                     "after a 422 whose `sheet_choices` lists workbooks where several tabs hold the supplier's "
                     "columns; otherwise the tab is found automatically.",
     )] = None,
+    columns: Annotated[Optional[str], Form(
+        description='JSON object, per file name, of the file\'s column header to read a field from, e.g. '
+                    '{"March.xlsx": {"fee_amount": "Shareback Amount"}}. Only needed after a 422 whose '
+                    "`column_choices` lists files with no column for the fee or the customer; they apply to "
+                    "this job only unless `remember_columns` is set.",
+    )] = None,
+    remember_columns: Annotated[bool, Form(
+        description="Also add `columns` to the supplier's column map, for later files.",
+    )] = False,
+    confirmed_fee_total: Annotated[Optional[float], Form(
+        description="The `fee_total` of a 422 `fee_total_check`, to process the file although the fee read "
+                    "through `columns` doesn't equal the deposit.",
+    )] = None,
 ) -> Job:
     uploads = [(f.filename or "upload", read_upload(request, f)) for f in files]
     job = jobs.create_job(conn, supplier_profile_id, uploads, date_received,
-                          _parse_manual_totals(manual_totals), timeframe, _parse_sheets(sheets))
+                          _parse_manual_totals(manual_totals), timeframe, _parse_sheets(sheets),
+                          _parse_columns(columns), remember_columns, confirmed_fee_total)
     runner.submit_job(job.id, (manual_payment_id or "").strip() or None)
     response.headers["Location"] = f"/api/jobs/{job.id}"
     return job
@@ -97,6 +111,24 @@ def _parse_sheets(raw: Optional[str]) -> Optional[dict[str, str]]:
         parsed = None
     if not isinstance(parsed, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in parsed.items()):
         raise InvalidInputError('sheets must be a JSON object of tab names by file name, e.g. {"March.xlsx": "Detail"}.')
+    return parsed
+
+
+def _parse_columns(raw: Optional[str]) -> Optional[dict[str, dict[str, str]]]:
+    if not (raw or "").strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict) or not all(
+        isinstance(name, str) and isinstance(picked, dict)
+        and all(isinstance(f, str) and isinstance(h, str) for f, h in picked.items())
+        for name, picked in parsed.items()
+    ):
+        raise InvalidInputError(
+            'columns must be a JSON object of {field: column header} by file name, '
+            'e.g. {"March.xlsx": {"fee_amount": "Shareback Amount"}}.')
     return parsed
 
 

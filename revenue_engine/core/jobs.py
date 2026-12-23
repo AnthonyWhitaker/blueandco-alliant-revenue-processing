@@ -10,19 +10,26 @@ from datetime import date
 from pathlib import Path
 import re
 import traceback
-from typing import Optional
+from typing import Optional, get_args
 
 from engine.constants import EXTRACT_MANUAL_ENTRY, JOB_TYPE_PIVOT_ALLOCATION, STATUS_COMPLETED, STATUS_FAILED, STATUS_NEEDS_REVIEW, STATUS_PROCESSING, STATUS_UPLOADED
-from engine.constants import EXC_PROCESSING_ERROR
+from engine.constants import (
+    CANONICAL_FEE_AMOUNT, CANONICAL_SALES_AMOUNT, EXC_PROCESSING_ERROR, REQUIRED_IDENTITY_FIELDS_ANY,
+)
+from engine.combine import SourceFile, amount_totals, read_files
 from engine.db import execute_select, get_last_insert_id
-from engine.file_reader import choose_sheet, sheet_choice_message, workbook_tabs
+from engine.file_reader import check_columns, choose_sheet, sheet_choice_message, workbook_tabs
 from engine.exporter import OutputLocationError, export_job, preview_frames
 from engine.normalizer import guess_supplier_from_filename, parse_date_from_filename, parse_deposit_amount_from_filename
 from engine.processor import failure_message, process_job
-from models.enums import JobStatus
+from models.enums import CanonicalField, JobStatus
 from models.jobs import FileNameInference, Job, JobException, JobFile, JobOutput, JobPreview, UploadColumnFills
 
-from .errors import ConflictError, InvalidInputError, NotFoundError, SheetChoiceRequiredError
+from .column_maps import remember_columns as remember_supplier_columns
+from .errors import (
+    ColumnChoiceRequiredError, ConflictError, FeeTotalConfirmationError, InvalidInputError, NotFoundError,
+    SheetChoiceRequiredError,
+)
 from .rows import frame_records, row_dict, rows_dicts
 from .suppliers import get_supplier, list_suppliers
 from .tier_c import list_extraction_rules
@@ -228,6 +235,119 @@ def _resolve_sheets(
     return chosen
 
 
+_CANONICAL_FIELDS = set(get_args(CanonicalField))
+# The fee total may differ from the deposit by this much before it has to be confirmed (as in processing).
+DEPOSIT_TOLERANCE = 1.00
+
+
+def _missing_text(groups: list[list[str]]) -> str:
+    """'the fee amount and the customer', for the groups of required fields a file has no column for."""
+    names = []
+    for group in groups:
+        if CANONICAL_FEE_AMOUNT in group:
+            names.append("the fee amount" if len(group) == 1 else "the fee or sales amount")
+        elif set(group) & set(REQUIRED_IDENTITY_FIELDS_ANY):
+            names.append("the customer")
+    return " and ".join(names)
+
+
+def _resolve_columns(
+    conn, supplier, profile: dict, stored: list[tuple[str, Path, str]], sheets: dict[str, str],
+    columns: Optional[dict[str, dict[str, str]]],
+) -> dict[str, dict[str, str]]:
+    """The columns matched at upload per file name ({canonical field: header}), once every file can be read.
+
+    Each file's headers are held against the supplier's column map and *columns*. A file left with no
+    column for a required field stops the upload (ColumnChoiceRequiredError) so the user can match its
+    columns, instead of becoming a job that fails. A file that cannot be opened is left for processing
+    to report.
+    """
+    columns = {name: {f: h.strip() for f, h in picked.items() if h and h.strip()}
+               for name, picked in (columns or {}).items()}
+    columns = {name: picked for name, picked in columns.items() if picked}
+    unknown = sorted(set(columns) - {name for name, _, _ in stored})
+    if unknown:
+        raise InvalidInputError(f"Columns were matched for {', '.join(map(repr, unknown))}, which is not an uploaded file.")
+    for name, picked in columns.items():
+        bad = sorted(set(picked) - _CANONICAL_FIELDS)
+        if bad:
+            raise InvalidInputError(f"{name}: {', '.join(map(repr, bad))} is not a field a column can be matched to.")
+        headers = [h.lower() for h in picked.values()]
+        twice = sorted({h for h in picked.values() if headers.count(h.lower()) > 1})
+        if twice:
+            raise InvalidInputError(f"{name}: column {', '.join(map(repr, twice))} is matched to more than one field.")
+
+    expected: dict[str, list[str]] = {}
+    for m in conn.execute(
+        "SELECT source_column, canonical_field FROM supplier_column_map WHERE supplier_profile_id = ? ORDER BY id",
+        (supplier.id,),
+    ).fetchall():
+        expected.setdefault(m["canonical_field"], []).append(m["source_column"])
+
+    undecided: list[dict] = []
+    for name, path, _ in stored:
+        try:
+            check = check_columns(str(path), profile, conn, sheets.get(name), columns.get(name))
+        except Exception:
+            continue
+        if check.not_in_file:
+            where = f"tab '{check.sheet}' of {name}" if check.sheet and len(check.sheets) > 1 else name
+            raise InvalidInputError(
+                f"{where} has no column named {', '.join(map(repr, check.not_in_file))}."
+                + (f" Its columns: {', '.join(check.headers)}." if check.headers else "")
+            )
+        if check.missing:
+            undecided.append({
+                "file_name": name, "sheet": check.sheet, "sheets": check.sheets, "headers": check.headers,
+                "found": check.found, "missing": check.missing, "expected": expected,
+            })
+    if undecided:
+        raise ColumnChoiceRequiredError(
+            "; ".join(
+                f"{f['file_name']} has no column that {supplier.name}'s column map reads "
+                f"{_missing_text(f['missing'])} from" for f in undecided
+            ) + ". Match the file's columns, or upload a corrected file.",
+            undecided,
+        )
+    return columns
+
+
+def _check_fee_total(
+    conn, profile: dict, stored: list[tuple[str, Path, str]], sheets: dict[str, str],
+    columns: dict[str, dict[str, str]], confirmed: Optional[float],
+) -> None:
+    """When the fee (or the sales it is worked out from) is read from a column matched at upload, the
+    files are read and their fee total held against the deposit amount in the file name. A total that
+    differs, or that has nothing to be held against, has to be confirmed (FeeTotalConfirmationError):
+    it is the check that catches the wrong column, or a file that covers more than the deposit.
+    """
+    if not any({CANONICAL_FEE_AMOUNT, CANONICAL_SALES_AMOUNT} & set(picked) for picked in columns.values()):
+        return
+    files = [SourceFile(name, str(path), sheets.get(name), columns.get(name)) for name, path, _ in stored]
+    total, rows, unreadable = 0.0, 0, 0
+    try:
+        for _, result in read_files(files, profile, conn):
+            amount, bad = amount_totals(result.df, CANONICAL_FEE_AMOUNT)
+            total, rows, unreadable = total + amount, rows + len(result.df), unreadable + bad
+    except ValueError as e:
+        raise InvalidInputError(str(e)) from e
+    total = round(total, 2)
+    deposit = parse_deposit_amount_from_filename(stored[0][0])
+    if deposit is not None and abs(total - deposit) <= DEPOSIT_TOLERANCE and not unreadable:
+        return
+    if confirmed is not None and abs(confirmed - total) < 0.005:
+        return
+    if deposit is None:
+        message = (f"The fee adds up to ${total:,.2f} over {rows:,} row(s), and the file name has no deposit "
+                   "amount to hold it against. Confirm the total to process the file.")
+    else:
+        message = (f"The fee adds up to ${total:,.2f} over {rows:,} row(s), but the deposit in the file name "
+                   f"is ${deposit:,.2f}. Confirm the total to process the file anyway.")
+    raise FeeTotalConfirmationError(message, {
+        "fee_total": total, "deposit_amount": deposit, "row_count": rows, "unreadable_amounts": unreadable,
+    })
+
+
 TIMEFRAME_FORMAT = re.compile(r"[1-4]Q\d{2}")
 
 
@@ -249,6 +369,9 @@ def create_job(
     manual_totals: Optional[dict[str, float]] = None,
     timeframe: Optional[str] = None,
     sheets: Optional[dict[str, str]] = None,
+    columns: Optional[dict[str, dict[str, str]]] = None,
+    remember_columns: bool = False,
+    confirmed_fee_total: Optional[float] = None,
 ) -> Job:
     """Store the files and create a revenue_job in 'uploaded' status. Processing is separate (run_job).
 
@@ -259,6 +382,12 @@ def create_job(
     sheets: {file name: tab} for workbooks whose tab the user chose. Without it the tab is found from the
             supplier's column map; a workbook where several tabs fit equally is refused
             (SheetChoiceRequiredError) and nothing is stored.
+    columns: {file name: {canonical field: header}} for files whose columns the user matched. Without it a
+             file with no column for the fee or the customer is refused (ColumnChoiceRequiredError) and
+             nothing is stored. They apply to this job only unless *remember_columns*, which also adds
+             them to the supplier's column map.
+    confirmed_fee_total: the fee total the user confirmed, after a FeeTotalConfirmationError: asked for when
+             a fee or sales column was matched here and the total doesn't equal the deposit.
     """
     supplier = get_supplier(conn, supplier_id)
     if not files:
@@ -268,10 +397,16 @@ def create_job(
     manual_totals = _check_manual_totals(conn, supplier, manual_totals)
     timeframe = normalize_timeframe(timeframe)
     stored = [(name, save_upload(name, content), hashlib.sha256(content).hexdigest()) for name, content in files]
+    matched: dict[str, dict[str, str]] = {}
     try:
-        # Tier C rules name their own sheets (supplier_extraction_rule.sheet_name).
-        chosen = ({} if supplier.job_type == JOB_TYPE_PIVOT_ALLOCATION
-                  else _resolve_sheets(conn, supplier, stored, sheets))
+        # Tier C rules name their own sheets (supplier_extraction_rule.sheet_name) and have no column map.
+        if supplier.job_type == JOB_TYPE_PIVOT_ALLOCATION:
+            chosen = {}
+        else:
+            chosen = _resolve_sheets(conn, supplier, stored, sheets)
+            profile = dict(conn.execute("SELECT * FROM supplier_profile WHERE id = ?", (supplier.id,)).fetchone())
+            matched = _resolve_columns(conn, supplier, profile, stored, chosen, columns)
+            _check_fee_total(conn, profile, stored, chosen, matched, confirmed_fee_total)
     except InvalidInputError:
         for _, path, _ in stored:
             path.unlink(missing_ok=True)
@@ -290,10 +425,14 @@ def create_job(
     job_id = get_last_insert_id(conn, cur)
     for name, path, sha in stored:
         conn.execute(
-            "INSERT INTO revenue_job_file (job_id, original_file_name, file_path, sha256, sheet_name) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (job_id, name, str(path), sha, chosen.get(name)),
+            "INSERT INTO revenue_job_file (job_id, original_file_name, file_path, sha256, sheet_name, column_map_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job_id, name, str(path), sha, chosen.get(name),
+             json.dumps(matched[name]) if matched.get(name) else None),
         )
+    if remember_columns:
+        for picked in matched.values():
+            remember_supplier_columns(conn, supplier.id, picked)
     conn.commit()
     return get_job(conn, job_id)
 

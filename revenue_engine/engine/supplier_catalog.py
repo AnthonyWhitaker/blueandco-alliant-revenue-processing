@@ -1,72 +1,108 @@
 """
-Seed script: configures the first batch of onboarded suppliers beyond Guerbet.
+The built-in suppliers: one entry per supplier, each a profile plus a column map.
 
-Tier A — supplier file already carries a Premier/Alliant Entity Code or a
-         Salesforce Account ID per row (exact-match fast path, Tier 0 in
-         MemberMatcher). Minimal risk of a wrong fuzzy match.
-    - Viscot / Viscot Medical  (Premier Entity Code per row)
-    - Zier / Zier Inc          (Salesforce Account ID per row — single lump-sum line)
+The app adds every entry a database has not been offered yet when it starts
+(engine/supplier_presets.add_missing_suppliers), so adding a supplier for
+every environment is: add an entry here, test it locally, deploy.
 
-Tier B — no entity code in the file; matched via the existing fuzzy
-         name + geography engine (same mechanism as Guerbet).
-    - Bon Secours       (has Entity_Code too -> gets the Tier 0 fast path)
-    - Harbinger Medical (has GPO ID / Premier Entity Code -> Tier 0 fast path)
-    - Propio            (has Facility_Premier_Entity_Code -> Tier 0 fast path)
-    - Electro Medical   (name + city/state/zip only -> pure fuzzy match)
-    - Medegen           (name + city/state only -> pure fuzzy match)
-    - CME               (has Entity Codes -> Tier 0 fast path)
-    - Carolon           (has Contract ID/PEC -> Tier 0 fast path)
-    - Airgas            (name + city/state only -> pure fuzzy match; re-triaged
-                         from a suspected Tier C candidate — has a genuine
-                         facility-level detail sheet, ZNA_ITEMDETAILS)
-    - WellLink          (name + contract only -> pure fuzzy match; re-triaged
-                         from a suspected Tier C candidate — Sheet3 is a clean
-                         facility-level detail table)
-    - Amerisource       (name only -> pure fuzzy match; 'Actual Rebate $'
-                         reconciles to the penny against the file's deposit)
-    - Avel Med          (name only -> pure fuzzy match, name string embeds a
-                         GPO code prefix e.g. 'SCHLEI100 Schleicher County
-                         Medical Center'; 'Rev Share amount' reconciles
-                         exactly once the trailing total row is excluded)
-    - Henry Schein      (name + city/state -> pure fuzzy match on Ship To;
-                         'Fee Amount' reconciles to the penny; per-quarter
-                         sheet name varies (Q2, Q4, ...) so sheet_name=None
-                         reads whichever single sheet the file has)
-    - Labcorp           (GPO Member Number -> entity_code_hint, Tier 0 fast
-                         path; ~85% of rows match a known premier/alliant
-                         entity code). The file has no per-row fee column at
-                         all, only a per-row revenue figure whose column
-                         name embeds the quarter/year (e.g. "3Q 2025 Total
-                         Revenue", "4Q 2025 Total Revenue" — a different
-                         string every file) plus a flat rate stated on the
-                         ledger itself ("3% Admin. Fee due"). Uses two new
-                         engine capabilities added for this supplier:
-                         (1) a "contains:" column-map pattern so the
-                         revenue column matches regardless of the quarter
-                         label baked into its name, and (2) supplier_profile
-                         .fee_rate, which derives fee_amount = sales_amount
-                         * fee_rate when the file has no explicit fee
-                         column. Reconciles to the penny against the
-                         deposit on both sample files.
+An entry is only ever *added*. A supplier that already exists is left exactly
+as it is, so later changes to its entry here do not reach a database that
+already has it: make those in Admin > Suppliers / Column Maps.
 
-Run from the revenue_engine/ directory:
-    python scripts/seed_tier_ab_suppliers.py
+To add a supplier, append an entry to CATALOG:
+
+    {
+        "profile": dict(
+            name="Acme Supply",                     # as it should appear in the app; must be unique
+            description="What the file is and anything unusual about it.",
+            contract_id=None,                       # written to every Upload row's Contract ID
+            payor_filter_name="Acme",               # the payor name on the payment ledger
+            skip_rows_where_col_null="Admin Fee",   # a column only total/summary rows leave blank
+            # Only when not the default: header_row (0-based, default 0), sheet_name,
+            # max_read_columns, fee_rate, job_type, identity_mode, volume_mode.
+        ),
+        "column_map": [
+            # (header in the supplier's file, canonical field, required)
+            ("Facility Name", "customer_name", True),
+            ("Admin Fee",     "fee_amount",    True),
+        ],
+    },
+
+Profile keys are supplier_profile columns (db/schema.sql); those left out take
+the defaults in engine/supplier_presets. Canonical fields are listed in
+engine/constants.py. A header written "contains:Some Text" matches any column
+whose name contains that text (for headers that change every file).
+
+How each supplier identifies a facility:
+  - Entity code or Salesforce Account ID per row (matched exactly, before any
+    name matching): Viscot, Zier, Bon Secours, Harbinger Medical, Propio, CME,
+    Carolon, Labcorp, Medline (GPO ID).
+  - Name and location only (fuzzy matching, more review): Guerbet (plus its JDE
+    customer number), Electro Medical, Medegen, Airgas, WellLink, Amerisource,
+    Avel Med, Henry Schein.
 """
 
-import argparse
-import sys
-from pathlib import Path
+GUERBET = {
+    "profile": dict(
+        name="Guerbet",
+        description="Guerbet LLC — contrast media / imaging agents. Monthly remittance ledger.",
+        contract_id="800o0000000LbmU",
+        skip_rows_where_col_null="JDE Customer Number",
+        payor_filter_name="Guerbet",
+    ),
+    # Covers both column name variations seen across months.
+    "column_map": [
+        ("Process_date",                "process_date",     True),
+        ("process_date",                "process_date",     True),
+        ("JDE Customer Number",         "jde_number",       True),
+        ("Customer_Name",               "customer_name",    True),
+        ("Address_Line_1",              "address",          False),
+        ("City",                        "city",             False),
+        ("State",                       "state",            False),
+        ("ZIP Code",                    "zip",              False),
+        ("Rebate_Net_Sales_Dollars",    "sales_amount",     False),
+        ("Rebate Sales",                "sales_amount",     False),
+        ("Admin Fee",                   "fee_amount",       True),
+        ("Fee",                         "fee_amount",       True),
+        ("Product_Line_Desc",           "product_line",     False),
+        ("Contract Number",             "contract_number",  False),
+    ],
+}
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+MEDLINE = {
+    "profile": dict(
+        name="Medline",
+        description="Medline — item-level invoice lines (one row per invoice line). Facilities are matched to "
+                    "members by GPO ID, Medline account number history and name/location (member matching); "
+                    "lines roll up to one row per facility per month (Volume = extended price, Total Revenue = "
+                    "GPO fee). Switch identity_mode to gpo_key to verify GPO IDs against a loaded GPO key instead.",
+        contract_id="AL-DS-001",
+        payor_filter_name="Medline",
+        # Only the grand-total row at the bottom has no invoice number. (Not the account number: an
+        # invoice line missing its account number must reach the exceptions report, not be stripped.)
+        skip_rows_where_col_null="InvoiceNumber",
+        # What Medline runs today. gpo_key verification is built and tested, but not switched on yet.
+        identity_mode="member_match",
+        volume_mode="sum",
+    ),
+    # Headers of the mock file (scripts/make_medline_mock.py), modelled on Medline's 22-column file.
+    # TODO(real data): confirm against a real Medline file.
+    "column_map": [
+        ("Medline Account #", "jde_number"),
+        ("Account Name", "customer_name"),
+        ("Account Street", "address"),
+        ("Account City", "city"),
+        ("Account State", "state"),
+        ("Account Zip", "zip"),
+        ("GPO ID", "entity_code_hint"),
+        ("InvoiceDate", "process_date"),
+        ("Extended Price Amount", "sales_amount"),
+        ("GPO Fee Amount", "fee_amount"),
+        ("ProductDivisionCode", "product_line"),
+    ],
+}
 
-from engine.db import init_db, execute_upsert, execute_insert_ignore
-
-# ---------------------------------------------------------------------------
-# Supplier definitions: (profile kwargs, column map list)
-# Column map entries: (source_column, canonical_field, is_required)
-# ---------------------------------------------------------------------------
-
-SUPPLIERS = [
+_ROW_LEVEL = [
     {
         "profile": dict(
             name="Viscot",
@@ -484,70 +520,5 @@ SUPPLIERS = [
 ]
 
 
-def seed_supplier(conn, definition: dict) -> int:
-    p = definition["profile"]
-    execute_upsert(
-        conn,
-        """
-        INSERT INTO supplier_profile (
-            name, description, contract_id,
-            revenue_type, keep_return_default,
-            header_row, sheet_name,
-            skip_rows_where_col_null, max_read_columns, fee_rate,
-            payment_id_source, payor_filter_name
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ledger', ?)
-        ON CONFLICT(name) DO UPDATE SET
-            description               = excluded.description,
-            contract_id               = excluded.contract_id,
-            skip_rows_where_col_null  = excluded.skip_rows_where_col_null,
-            max_read_columns          = excluded.max_read_columns,
-            fee_rate                  = excluded.fee_rate,
-            payor_filter_name         = excluded.payor_filter_name,
-            updated_at                = CURRENT_TIMESTAMP
-        """,
-        (
-            p["name"], p["description"], p.get("contract_id"),
-            p["revenue_type"], p["keep_return_default"],
-            p["header_row"], p.get("sheet_name"),
-            p["skip_rows_where_col_null"],
-            p.get("max_read_columns"),
-            p.get("fee_rate"),
-            p["payor_filter_name"],
-        ),
-    )
-    conn.commit()
-    sp_id = conn.execute(
-        "SELECT id FROM supplier_profile WHERE name = ?", (p["name"],)
-    ).fetchone()["id"]
-
-    for source_col, canonical, required in definition["column_map"]:
-        execute_insert_ignore(
-            conn,
-            """
-            INSERT OR IGNORE INTO supplier_column_map
-                (supplier_profile_id, source_column, canonical_field, is_required)
-            VALUES (?, ?, ?, ?)
-            """,
-            (sp_id, source_col, canonical, 1 if required else 0),
-        )
-    conn.commit()
-    return sp_id
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Seed Tier A/B suppliers")
-    parser.add_argument("--db-path", default=None, help="SQLite DB path")
-    args = parser.parse_args()
-
-    conn = init_db(args.db_path)
-    for definition in SUPPLIERS:
-        sp_id = seed_supplier(conn, definition)
-        print(f"  Seeded '{definition['profile']['name']}' -> supplier_profile_id={sp_id}")
-
-    print(f"\n{len(SUPPLIERS)} supplier profiles seeded.")
-    print("Members and payment ledger are shared across all suppliers "
-          "(load once via Admin > Members / Admin > Payment Ledger).")
-
-
-if __name__ == "__main__":
-    main()
+# Order matters only for a new database: suppliers get their ids in this order.
+CATALOG = [GUERBET, *_ROW_LEVEL, MEDLINE]

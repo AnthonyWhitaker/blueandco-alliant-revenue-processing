@@ -8,7 +8,8 @@
 #   2. Creates (or reuses) Azure Container Registry
 #   3. Builds and pushes the Docker image (tags :latest and :<git sha>)
 #   4. Provisions infrastructure via Bicep (SQL Database + Container App)
-#   5. Bootstraps the database schema + seeds supplier profiles
+#   5. Bootstraps the database schema (the app adds the built-in suppliers
+#      itself when it starts: engine/supplier_catalog.py)
 #
 # Prerequisites:
 #   - Azure CLI installed and logged in  (az login)
@@ -249,7 +250,7 @@ fi
 # -----------------------------------------------------------------------
 # STEP 5 - Bootstrap database
 # -----------------------------------------------------------------------
-step 5 6 "Database bootstrap + seed"
+step 5 6 "Database bootstrap"
 
 SQL_CONN="Driver={ODBC Driver 18 for SQL Server};Server=tcp:${SQL_FQDN},1433;Database=${DB_NAME};Uid=${SQL_LOGIN};Pwd=${SQL_PASSWORD};Encrypt=yes;TrustServerCertificate=no;Connection Timeout=30"
 
@@ -276,22 +277,14 @@ trap cleanup_firewall EXIT
 echo "Pulling latest image (avoid stale local cache)..."
 docker pull "$APP_IMAGE"
 
-echo "Running schema init + seed..."
+echo "Running schema init..."
 docker run --rm \
     -e AZURE_SQL_CONNECTION_STRING="$SQL_CONN" \
     "$APP_IMAGE" \
     python -c "from engine.db import init_db; init_db(); print('Schema OK')"
 
-docker run --rm \
-    -e AZURE_SQL_CONNECTION_STRING="$SQL_CONN" \
-    "$APP_IMAGE" \
-    python scripts/seed_guerbet.py
-
-docker run --rm \
-    -e AZURE_SQL_CONNECTION_STRING="$SQL_CONN" \
-    "$APP_IMAGE" \
-    python scripts/seed_tier_ab_suppliers.py
-
+# No supplier seeding here: the app adds the built-in suppliers its database doesn't
+# have yet every time it starts (engine/supplier_catalog.py).
 echo "Database bootstrapped."
 
 cleanup_firewall

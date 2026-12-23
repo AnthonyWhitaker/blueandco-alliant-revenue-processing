@@ -5,7 +5,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from engine.db import init_db
 from engine.processor import process_job
 from scripts.seed_guerbet import seed_guerbet
-from scripts.seed_tier_ab_suppliers import SUPPLIERS, seed_supplier
+from engine.supplier_catalog import CATALOG as SUPPLIERS
+from engine.supplier_presets import apply_preset as seed_supplier
 
 ROOT = Path(__file__).parent.parent.parent / "2026 Original" / "2026 Complete"
 tmp = Path(tempfile.mkdtemp())

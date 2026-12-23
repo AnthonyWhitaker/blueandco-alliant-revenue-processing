@@ -3346,6 +3346,36 @@
             ],
             "title": "Sheets",
             "description": "JSON object of the tab to read per file name, e.g. {\"March.xlsx\": \"Detail\"}. Only needed after a 422 whose `sheet_choices` lists workbooks where several tabs hold the supplier's columns; otherwise the tab is found automatically."
+          },
+          "columns": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Columns",
+            "description": "JSON object, per file name, of the file's column header to read a field from, e.g. {\"March.xlsx\": {\"fee_amount\": \"Shareback Amount\"}}. Only needed after a 422 whose `column_choices` lists files with no column for the fee or the customer; they apply to this job only unless `remember_columns` is set."
+          },
+          "remember_columns": {
+            "type": "boolean",
+            "title": "Remember Columns",
+            "description": "Also add `columns` to the supplier's column map, for later files.",
+            "default": false
+          },
+          "confirmed_fee_total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Fee Total",
+            "description": "The `fee_total` of a 422 `fee_total_check`, to process the file although the fee read through `columns` doesn't equal the deposit."
           }
         },
         "type": "object",
@@ -3463,6 +3493,92 @@
           "file"
         ],
         "title": "Body_put_gpo_key_api_suppliers__supplier_id__gpo_key_put"
+      },
+      "ColumnChoice": {
+        "properties": {
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "sheet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet"
+          },
+          "sheets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sheets"
+          },
+          "headers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Headers"
+          },
+          "found": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Found"
+          },
+          "missing": {
+            "items": {
+              "items": {
+                "type": "string",
+                "enum": [
+                  "customer_name",
+                  "jde_number",
+                  "process_date",
+                  "city",
+                  "state",
+                  "zip",
+                  "address",
+                  "sales_amount",
+                  "fee_amount",
+                  "product_line",
+                  "contract_number",
+                  "entity_code_hint",
+                  "account_id_hint"
+                ]
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Missing"
+          },
+          "expected": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Expected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file_name",
+          "sheets",
+          "headers",
+          "found",
+          "missing",
+          "expected"
+        ],
+        "title": "ColumnChoice",
+        "description": "An uploaded file with no column for a required field: the user matches its columns\n(POST /jobs, form field `columns`) or uploads another file."
       },
       "ColumnMapping": {
         "properties": {
@@ -4001,6 +4117,41 @@
           "notices"
         ],
         "title": "ExtractionRuleSaveResult"
+      },
+      "FeeTotalCheck": {
+        "properties": {
+          "fee_total": {
+            "type": "number",
+            "title": "Fee Total"
+          },
+          "deposit_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deposit Amount"
+          },
+          "row_count": {
+            "type": "integer",
+            "title": "Row Count"
+          },
+          "unreadable_amounts": {
+            "type": "integer",
+            "title": "Unreadable Amounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fee_total",
+          "row_count",
+          "unreadable_amounts"
+        ],
+        "title": "FeeTotalCheck",
+        "description": "The fee total read through columns matched at upload, to be confirmed (POST /jobs, form field\n`confirmed_fee_total`) because it doesn't equal the deposit."
       },
       "FieldError": {
         "properties": {
@@ -5386,6 +5537,30 @@
               }
             ],
             "title": "Sheet Choices"
+          },
+          "column_choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ColumnChoice"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Choices"
+          },
+          "fee_total_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeeTotalCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

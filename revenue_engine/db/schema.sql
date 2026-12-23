@@ -77,6 +77,19 @@ CREATE TABLE IF NOT EXISTS supplier_column_map (
 );
 
 -- ---------------------------------------------------------------------------
+-- SUPPLIER CATALOG ENTRIES
+-- The built-in suppliers (engine/supplier_catalog.py) this database has
+-- already been offered. Each is added once, at API startup; recording it here
+-- keeps a supplier that was renamed in Admin from coming back under its
+-- catalog name.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS supplier_catalog_entry (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                    TEXT NOT NULL UNIQUE,   -- supplier name as written in the catalog
+    offered_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ---------------------------------------------------------------------------
 -- SUPPLIER EXTRACTION RULES  (Tier C — pivot_allocation job_type)
 -- Declares WHERE to find each dollar total in an arbitrarily-shaped pivot /
 -- summary workpaper. Generalization of supplier_column_map for suppliers
@@ -293,6 +306,7 @@ CREATE TABLE IF NOT EXISTS revenue_job_file (
     sha256                  TEXT NOT NULL,
     row_count               INTEGER,
     sheet_name              TEXT,                          -- tab chosen at upload; NULL = found when read
+    column_map_json         TEXT,                          -- {canonical field: header} matched at upload; NULL = column map only
     created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

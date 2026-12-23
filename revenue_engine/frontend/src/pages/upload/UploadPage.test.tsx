@@ -227,6 +227,191 @@ describe('Upload page', () => {
     expect(forms[1]?.get('sheets')).toBe('{"Beta 2026-03-01.xlsx":"Feb"}');
   });
 
+  describe('a file whose columns the supplier’s column map does not cover', () => {
+    const fileName = 'Beta 2026-03-01 45.00.xlsx';
+    const columnChoice = {
+      file_name: fileName,
+      sheet: 'Detail',
+      sheets: ['Detail'],
+      headers: ['Facility Name', 'Sales', 'Admin Fee', 'Shareback Amount'],
+      found: { customer_name: 'Facility Name', sales_amount: 'Sales' },
+      missing: [['fee_amount']],
+      expected: { fee_amount: ['Fee Share'], customer_name: ['Facility Name'] },
+    };
+    const problem = (extra: object) =>
+      json({ title: 'Unprocessable Content', status: 422, detail: 'Not shown.', ...extra }, 422);
+    /** Answers each POST /api/jobs in turn; the forms sent are collected. */
+    const stub = (answers: (() => Response)[]) => {
+      const forms: FormData[] = [];
+      stubFetch({
+        'GET /api/suppliers': () => json(suppliers),
+        'GET /api/meta': () => json(meta),
+        'GET /api/jobs': () => json([]),
+        'GET /api/file-name-inference': () =>
+          json({
+            file_name: fileName,
+            supplier_profile_id: 2,
+            supplier_name: 'Beta Pharma',
+            date_received: '2026-03-01',
+            deposit_amount: 45,
+          }),
+        'POST /api/jobs': async (request) => {
+          forms.push(await request.formData());
+          const answer = answers[forms.length - 1];
+          if (!answer) throw new Error('Unexpected upload');
+          return answer();
+        },
+        'GET /api/jobs/42': () => json(job()),
+      });
+      return forms;
+    };
+    const start = async () => {
+      const user = userEvent.setup();
+      const rendered = await renderRoute('/upload');
+      await user.upload(fileInput(), file(fileName));
+      await user.type(await screen.findByLabelText(/^Timeframe/), '1Q26');
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      return { user, router: rendered.router };
+    };
+    const pick = async (
+      user: ReturnType<typeof userEvent.setup>,
+      label: RegExp,
+      option: string,
+    ) => {
+      await user.click(screen.getByRole('combobox', { name: label }));
+      await user.click(await screen.findByRole('option', { name: option }));
+    };
+
+    it('asks to match the columns instead of failing, then sends the choice', async () => {
+      const forms = stub([
+        () => problem({ column_choices: [columnChoice] }),
+        () => json(job({ status: 'uploaded' }), 202),
+      ]);
+      const { user, router } = await start();
+
+      expect(await screen.findByText(/Nothing has been processed\./)).toBeInTheDocument();
+      expect(
+        screen.getByText(/no column that Beta Pharma’s files normally have for the fee amount/),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Normally “Fee Share”')).toBeInTheDocument();
+      expect(screen.queryByText("Couldn't start processing")).not.toBeInTheDocument();
+      expect(forms[0]?.get('columns')).toBeNull();
+
+      // Nothing is sent again until the fee column is picked.
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      expect(await screen.findByText('Pick the column for the fee amount')).toBeInTheDocument();
+      expect(forms).toHaveLength(1);
+
+      // Columns the supplier's map already reads are not offered.
+      await user.click(screen.getByRole('combobox', { name: /^Fee amount/ }));
+      expect(await screen.findByRole('option', { name: 'Admin Fee' })).toBeInTheDocument();
+      expect(screen.queryByRole('option', { name: 'Sales' })).not.toBeInTheDocument();
+      await user.click(screen.getByRole('option', { name: 'Shareback Amount' }));
+      await user.click(
+        screen.getByRole('checkbox', { name: /Remember these columns for Beta Pharma/ }),
+      );
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      await waitFor(() => {
+        expect(router.state.location.search).toBe('?job=42');
+      });
+      expect(forms[1]?.get('columns')).toBe(`{"${fileName}":{"fee_amount":"Shareback Amount"}}`);
+      expect(forms[1]?.get('remember_columns')).toBe('true');
+      expect(forms[1]?.get('confirmed_fee_total')).toBeNull();
+    });
+
+    it('shows a fee total that is not the deposit and asks before processing it', async () => {
+      const totalCheck = { fee_total: 90, deposit_amount: 45, row_count: 2, unreadable_amounts: 0 };
+      const forms = stub([
+        () => problem({ column_choices: [columnChoice] }),
+        () => problem({ fee_total_check: totalCheck }),
+        () => problem({ fee_total_check: totalCheck }),
+        () => json(job({ status: 'uploaded' }), 202),
+      ]);
+      const { user, router } = await start();
+      await screen.findByText(/Nothing has been processed\./);
+      await pick(user, /^Fee amount/, 'Admin Fee');
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+
+      expect(await screen.findByText('Check the fee total')).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          /the fee adds up to \$90\.00 over 2 rows\. The deposit in the file name is \$45\.00: a difference of \$45\.00\./,
+        ),
+      ).toBeInTheDocument();
+      expect(forms[1]?.get('remember_columns')).toBe('false');
+
+      // Not sent again until the total is accepted ...
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      expect(
+        await screen.findByText('Tick this to process the file with this total'),
+      ).toBeInTheDocument();
+      expect(forms).toHaveLength(2);
+
+      // ... and picking another column drops the total that was shown.
+      await pick(user, /^Fee amount/, 'Shareback Amount');
+      expect(screen.queryByText('Check the fee total')).not.toBeInTheDocument();
+      await pick(user, /^Fee amount/, 'Admin Fee');
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      await user.click(
+        await screen.findByRole('checkbox', { name: 'Process with a fee total of $90.00' }),
+      );
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      await waitFor(() => {
+        expect(router.state.location.search).toBe('?job=42');
+      });
+      expect(forms[2]?.get('confirmed_fee_total')).toBeNull();
+      expect(forms[3]?.get('confirmed_fee_total')).toBe('90');
+      expect(forms[3]?.get('columns')).toBe(`{"${fileName}":{"fee_amount":"Admin Fee"}}`);
+    });
+
+    it('reads another tab when one is picked, and needs the customer when nothing matched', async () => {
+      const nothing = {
+        ...columnChoice,
+        sheets: ['Detail', 'Orders'],
+        headers: ['Order Number', 'Rebate'],
+        found: {},
+        missing: [
+          ['fee_amount'],
+          ['customer_name', 'jde_number', 'entity_code_hint', 'account_id_hint'],
+        ],
+      };
+      const orders = { ...nothing, sheet: 'Orders', headers: ['Customer Facility', 'Rebate'] };
+      const forms = stub([
+        () => problem({ column_choices: [nothing] }),
+        () => problem({ column_choices: [orders] }),
+        () => json(job({ status: 'uploaded' }), 202),
+      ]);
+      const { user, router } = await start();
+      expect(
+        await screen.findByText('Which column identifies the facility? Pick at least one.'),
+      ).toBeInTheDocument();
+      await pick(user, /^Fee amount/, 'Rebate');
+
+      // Another tab: its columns are not known until the file is sent again.
+      await pick(user, /^Tab/, 'Orders');
+      expect(screen.queryByRole('combobox', { name: /^Fee amount/ })).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      await waitFor(() => {
+        expect(forms).toHaveLength(2);
+      });
+      expect(forms[1]?.get('sheets')).toBe(`{"${fileName}":"Orders"}`);
+      expect(forms[1]?.get('columns')).toBeNull();
+
+      await pick(user, /^Fee amount/, 'Rebate');
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      expect(await screen.findByText('Pick the column for the customer')).toBeInTheDocument();
+      await pick(user, /^Facility name/, 'Customer Facility');
+      await user.click(screen.getByRole('button', { name: 'Process file' }));
+      await waitFor(() => {
+        expect(router.state.location.search).toBe('?job=42');
+      });
+      expect(forms[2]?.get('sheets')).toBe(`{"${fileName}":"Orders"}`);
+      expect(forms[2]?.get('columns')).toBe(
+        `{"${fileName}":{"fee_amount":"Rebate","customer_name":"Customer Facility"}}`,
+      );
+    });
+  });
+
   it('allows one file per job for a Tier C supplier', async () => {
     const pivot = supplier({ id: 3, name: 'Pivot Co', job_type: 'pivot_allocation' });
     stubFetch({

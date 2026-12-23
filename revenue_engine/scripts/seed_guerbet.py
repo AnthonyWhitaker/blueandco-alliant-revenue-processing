@@ -1,6 +1,8 @@
 """
-Seed script: Configures Guerbet as the first supplier profile in the database.
-Also seeds the two recurring known aliases from guerbet_processor.py.
+Seed script: loads the reference data a Guerbet run needs and links the two
+recurring known aliases from guerbet_processor.py. Guerbet itself comes from
+engine/supplier_catalog.py and is added here only if the database doesn't
+have it yet (the API also adds it at startup).
 
 Run from the revenue_engine/ directory:
     python scripts/seed_guerbet.py
@@ -17,35 +19,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from engine.db import init_db, execute_upsert, execute_insert_ignore, execute_select
+from engine.db import init_db, execute_insert_ignore, execute_select
 from engine.normalizer import normalize_key
-
-# ---------------------------------------------------------------------------
-# Guerbet column map
-# Maps Guerbet's raw XLSX column names → canonical engine field names.
-# Covers both column name variations seen across months.
-# ---------------------------------------------------------------------------
-GUERBET_COLUMN_MAP = [
-    # Process date
-    ("Process_date",                "process_date",     True),
-    ("process_date",                "process_date",     True),
-    # Customer identifiers
-    ("JDE Customer Number",         "jde_number",       True),
-    ("Customer_Name",               "customer_name",    True),
-    # Geography
-    ("Address_Line_1",              "address",          False),
-    ("City",                        "city",             False),
-    ("State",                       "state",            False),
-    ("ZIP Code",                    "zip",              False),
-    # Revenue amounts
-    ("Rebate_Net_Sales_Dollars",    "sales_amount",     False),
-    ("Rebate Sales",                "sales_amount",     False),
-    ("Admin Fee",                   "fee_amount",       True),
-    ("Fee",                         "fee_amount",       True),
-    # Metadata
-    ("Product_Line_Desc",           "product_line",     False),
-    ("Contract Number",             "contract_number",  False),
-]
+from engine.supplier_catalog import GUERBET
+from engine.supplier_presets import apply_preset
 
 # ---------------------------------------------------------------------------
 # Known aliases — hardcoded in guerbet_processor.py, now in DB
@@ -74,65 +51,11 @@ def seed_guerbet(
     account_list_path: str = None,
     ledger_path: str = None,
 ) -> None:
-    print("Seeding Guerbet supplier profile...")
+    print("Seeding Guerbet...")
 
-    # Insert supplier profile
-    execute_upsert(
-        conn,
-        """
-        INSERT INTO supplier_profile (
-            name, description, contract_id,
-            revenue_type, keep_return_default,
-            fuzzy_zip_state_threshold, fuzzy_city_state_threshold,
-            fuzzy_state_threshold, fuzzy_nationwide_threshold,
-            header_row, sheet_name,
-            skip_rows_where_col_null,
-            payment_id_source, payor_filter_name
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(name) DO UPDATE SET
-            description              = excluded.description,
-            contract_id              = excluded.contract_id,
-            fuzzy_zip_state_threshold = excluded.fuzzy_zip_state_threshold,
-            payor_filter_name        = excluded.payor_filter_name,
-            updated_at               = CURRENT_TIMESTAMP
-        """,
-        (
-            "Guerbet",
-            "Guerbet LLC — contrast media / imaging agents. Monthly remittance ledger.",
-            "800o0000000LbmU",
-            "Admin Fee",
-            "Keep",
-            75, 75, 80, 85,
-            0, None,
-            "JDE Customer Number",
-            "ledger",
-            "Guerbet",
-        ),
-    )
-    conn.commit()
-
-    sp_id = conn.execute("SELECT id FROM supplier_profile WHERE name = 'Guerbet'").fetchone()["id"]
-    print(f"  Supplier profile ID: {sp_id}")
-
-    # Insert column mappings
-    inserted_maps = 0
-    for source_col, canonical, required in GUERBET_COLUMN_MAP:
-        try:
-            execute_insert_ignore(
-                conn,
-                """
-                INSERT OR IGNORE INTO supplier_column_map
-                    (supplier_profile_id, source_column, canonical_field, is_required)
-                VALUES (?, ?, ?, ?)
-                """,
-                (sp_id, source_col, canonical, 1 if required else 0),
-            )
-            inserted_maps += 1
-        except Exception as e:
-            print(f"  Warning: Could not insert column map '{source_col}': {e}")
-
-    conn.commit()
-    print(f"  Column mappings: {inserted_maps} inserted")
+    row = conn.execute("SELECT id FROM supplier_profile WHERE name = ?", (GUERBET["profile"]["name"],)).fetchone()
+    sp_id = row["id"] if row else apply_preset(conn, GUERBET)
+    print(f"  Supplier profile ID: {sp_id} ({'already there, left as it is' if row else 'added'})")
 
     # Load Account List if provided
     if account_list_path:

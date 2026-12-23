@@ -23,6 +23,7 @@ from core import member_search
 from core.jobs import fail_interrupted_jobs
 from engine.db import init_db
 from engine.gpo_key import suppliers_without_key
+from engine.supplier_presets import add_missing_suppliers
 
 from .background import BackgroundRunner
 from .errors import install_error_handlers, use_problem_media_type
@@ -48,6 +49,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         interrupted = fail_interrupted_jobs(conn)
         if interrupted:
             log.warning("marked %d interrupted job(s) as failed", interrupted)
+        if app.state.settings.seed_suppliers:
+            try:
+                added = add_missing_suppliers(conn)
+            except Exception:
+                # The app is still usable with the suppliers it has; the next start tries again.
+                conn.rollback()
+                log.exception("could not add the built-in suppliers (engine/supplier_catalog.py)")
+            else:
+                if added:
+                    log.info("added %d built-in supplier(s): %s", len(added), ", ".join(added))
         for name in suppliers_without_key(conn):
             log.warning("supplier %r is in gpo_key mode but has no GPO key loaded: every row of its files "
                         "will be an exception. Load a key (Admin > Suppliers) or switch it to member_match.", name)

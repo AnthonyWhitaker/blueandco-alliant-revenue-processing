@@ -27,7 +27,8 @@ from scripts import make_layout_samples  # noqa: E402
 from models.members import MemberInput  # noqa: E402
 from models.reviews import ReviewApproval, ReviewNotMember  # noqa: E402
 from engine.gpo_key import load_gpo_key  # noqa: E402
-from engine.supplier_presets import MEDLINE, apply_preset  # noqa: E402
+from engine.supplier_catalog import CATALOG  # noqa: E402
+from engine.supplier_presets import MEDLINE, add_missing_suppliers, apply_preset  # noqa: E402
 from tests import medline_mock  # noqa: E402
 from models.tier_c import AllocationRuleInput, ExtractionRuleInput  # noqa: E402
 from tests.fixtures import COLUMN_MAP, FILE_NAME, make_members, make_supplier, write_supplier_file  # noqa: E402
@@ -173,4 +174,16 @@ tier_c.save_allocation_rule(conn, pid, AllocationRuleInput(
 renamed = tier_c.save_extraction_rule(conn, pid, ExtractionRuleInput(
     extraction_method="named_cell", rule_name="Grand", cell_address="E9"), rule_id=rule.id)
 check("tier c rename cascade", renamed.renamed_allocation_refs == 1)
+
+# The built-in catalog (added at API startup): everything but Medline, which exists by now and stays as it is.
+catalog_names = [e["profile"]["name"] for e in CATALOG]
+added = add_missing_suppliers(conn)
+check("catalog suppliers added", added == [n for n in catalog_names if n != "Medline"], added)
+listed = {s.name: s for s in suppliers.list_suppliers(conn)}
+check("catalog suppliers listed", set(catalog_names) <= set(listed)
+      and listed["Medline"].identity_mode == "gpo_key_then_member" and listed["Labcorp"].fee_rate == 0.03)
+check("catalog column maps", all(
+    len(column_maps.list_mappings(conn, listed[e["profile"]["name"]].id)) == len(e["column_map"])
+    for e in CATALOG))
+check("catalog offered once", add_missing_suppliers(conn) == [])
 print("All SQL Server checks passed.")

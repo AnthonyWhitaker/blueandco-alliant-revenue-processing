@@ -566,9 +566,7 @@ export function SuppliersTab() {
           onRetry={() => void suppliers.refetch()}
         />
       ) : suppliers.data?.length === 0 ? (
-        <EmptyState title="No suppliers configured">
-          Add one with “Add supplier”, or run <code>scripts/seed_guerbet.py</code>.
-        </EmptyState>
+        <EmptyState title="No suppliers configured">Add one with “Add supplier”.</EmptyState>
       ) : (
         <DataTable
           label="Supplier profiles"

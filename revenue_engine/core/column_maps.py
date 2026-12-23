@@ -45,6 +45,12 @@ def save_inferred_mappings(conn, supplier_id: int, mappings: list[InferredMappin
     return list_mappings(conn, supplier_id)
 
 
+def remember_columns(conn, supplier_id: int, columns: dict[str, str]) -> None:
+    """Add {canonical field: header} matched at upload to the supplier's column map. Not committed."""
+    for canonical, header in columns.items():
+        execute_insert_or_replace(conn, _UPSERT, (supplier_id, header, canonical, 0))
+
+
 def infer_from_sample(conn, supplier_id: int, file_path: str) -> list[InferredMapping]:
     """Suggest mappings from the header row of a sample file, whichever tab and row it is on. Nothing is saved."""
     supplier = get_supplier(conn, supplier_id)

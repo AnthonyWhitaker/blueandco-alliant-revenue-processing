@@ -1,6 +1,6 @@
 """
 Runs the engine against every raw file for the newly-onboarded Tier A/B
-suppliers (see seed_tier_ab_suppliers.py) and reports match rate + revenue
+suppliers (see engine/supplier_catalog.py) and reports match rate + revenue
 reconciliation vs. the deposit amount parsed from each filename.
 
 There is no per-supplier "Processed.xlsx" ground truth for these suppliers
@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from engine.db import init_db
 from engine.processor import process_job
 from scripts.seed_guerbet import seed_guerbet
-from scripts.seed_tier_ab_suppliers import SUPPLIERS, seed_supplier
+from engine.supplier_catalog import CATALOG
+from engine.supplier_presets import apply_preset as seed_supplier
 
 ROOT = Path(__file__).parent.parent.parent
 ACCOUNT_LIST = ROOT / "guerbet_example" / "Uploads" / "Account List.xlsx"
@@ -31,6 +32,9 @@ LEDGER = ROOT / "guerbet_example" / "Uploads" / "Ledger.xlsx"
 RAW_DIR = ROOT / "2026 Original" / "2026 Complete"
 
 # filename prefixes to associate with each supplier profile name
+# Guerbet and Medline have their own checks (regression_test_guerbet.py, the Medline tests).
+SUPPLIERS = [s for s in CATALOG if s["profile"]["name"] not in ("Guerbet", "Medline")]
+
 FILENAME_PREFIXES = {
     "Viscot": ["Viscot"],
     "Zier": ["Zier"],
