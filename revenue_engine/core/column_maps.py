@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from engine.db import execute_insert_or_replace
-from engine.file_reader import infer_column_map_from_file
+from engine.file_reader import MONTHLY_FIELDS, infer_column_map_from_file
 from models.column_maps import ColumnMapping, ColumnMappingInput, InferredMapping, InferredMappingInput
 
 from .errors import InvalidInputError
@@ -29,6 +29,10 @@ def list_mappings(conn, supplier_id: int) -> list[ColumnMapping]:
 def save_mapping(conn, supplier_id: int, data: ColumnMappingInput) -> ColumnMapping:
     """Create or replace the mapping for data.source_column."""
     get_supplier(conn, supplier_id)
+    if data.source_column.strip().lower().startswith("monthly:") and data.canonical_field not in MONTHLY_FIELDS:
+        raise InvalidInputError(
+            "A 'monthly:' rule reads an amount from one column per month, so it can only fill "
+            f"{' or '.join(MONTHLY_FIELDS)}.")
     execute_insert_or_replace(
         conn, _UPSERT, (supplier_id, data.source_column, data.canonical_field, int(data.is_required)),
     )

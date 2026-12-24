@@ -499,7 +499,10 @@ _ROW_LEVEL = [
                         "fee_amount = sales_amount * 0.03, matching the flat "
                         "rate stated directly on the ledger ('3% Admin. Fee "
                         "due'); reconciles to the penny on both sample "
-                        "files.",
+                        "files. The revenue also comes one column per month "
+                        "('Apr-26 CM Collected Revenue:'): the 'monthly:' "
+                        "rule gives one row per account per month, earned "
+                        "in that month, instead of one for the quarter.",
             contract_id=None,
             revenue_type="Admin Fee",
             keep_return_default="Keep",
@@ -515,6 +518,7 @@ _ROW_LEVEL = [
             ("Report City",           "city",              False),
             ("Report St",             "state",             False),
             ("contains:Total Revenue", "sales_amount",     True),
+            ("monthly:Collected Revenue", "sales_amount",  False),
         ],
     },
 ]

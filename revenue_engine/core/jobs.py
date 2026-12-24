@@ -240,6 +240,16 @@ _CANONICAL_FIELDS = set(get_args(CanonicalField))
 DEPOSIT_TOLERANCE = 1.00
 
 
+def _rule_in_words(source_column: str) -> str:
+    """A column map entry as shown to the person matching columns: pattern rules without their prefix."""
+    text = source_column.strip()
+    if text.lower().startswith("contains:"):
+        return f"…{text[len('contains:'):].strip()}…"
+    if text.lower().startswith("monthly:"):
+        return f"…{text[len('monthly:'):].strip()}… (one column per month)"
+    return text
+
+
 def _missing_text(groups: list[list[str]]) -> str:
     """'the fee amount and the customer', for the groups of required fields a file has no column for."""
     names = []
@@ -282,7 +292,7 @@ def _resolve_columns(
         "SELECT source_column, canonical_field FROM supplier_column_map WHERE supplier_profile_id = ? ORDER BY id",
         (supplier.id,),
     ).fetchall():
-        expected.setdefault(m["canonical_field"], []).append(m["source_column"])
+        expected.setdefault(m["canonical_field"], []).append(_rule_in_words(m["source_column"]))
 
     undecided: list[dict] = []
     for name, path, _ in stored:
