@@ -167,7 +167,10 @@ function InferFromSample({ supplierId }: { supplierId: number }) {
 }
 
 const mappingSchema = z.object({
-  source_column: z.string().trim().min(1, 'Enter the column header (or contains:<text>)'),
+  source_column: z
+    .string()
+    .trim()
+    .min(1, 'Enter the column header (or contains:<text>, monthly:<text>)'),
   canonical_field: z.string().min(1, 'Pick the field'),
   is_required: z.boolean(),
 });
@@ -239,8 +242,11 @@ function SingleMappingForm({
             </Title>
             <Text size="sm" c="dimmed" mt={4}>
               Use the exact header text from the supplier file, or{' '}
-              <Code>contains:&lt;text&gt;</Code> to match any header containing that text. Saving an
-              existing source column replaces its mapping.
+              <Code>contains:&lt;text&gt;</Code> to match any header containing that text. For an
+              amount that comes one column per month, use <Code>monthly:&lt;text&gt;</Code>: every
+              header containing that text and a month (“Apr-26 Collected Revenue”) is read, and each
+              file row becomes one row per month. Saving an existing source column replaces its
+              mapping.
             </Text>
           </div>
           {formError && (

@@ -13,6 +13,8 @@ Handles:
 - Tab selection: the supplier's sheet name setting when the file has that tab, otherwise
   the visible tab that holds the supplier's mapped columns (choose_sheet)
 - Summary row stripping (rows where a required column is NaN)
+- One amount column per month ("monthly:" column map rules): each file row becomes one row per
+  month, dated that month
 """
 
 import csv
@@ -25,7 +27,7 @@ from typing import Optional, Union
 import openpyxl
 import pandas as pd
 
-from .normalizer import parse_amount
+from .normalizer import parse_amount, parse_month_from_header
 from .total_rows import TotalCheck, find_total_rows
 
 # Column added to every frame read by read_supplier_file_detailed(): the row's
@@ -242,7 +244,8 @@ def choose_sheet(file_path: str, supplier_profile_id: int, configured: Optional[
     candidates: list[str] = []
     if len(visible) > 1:
         col_map = {**load_supplier_column_map(conn, supplier_profile_id), **(chosen or {})}
-        patterns = load_supplier_column_map_patterns(conn, supplier_profile_id)
+        patterns = (load_supplier_column_map_patterns(conn, supplier_profile_id)
+                    + load_supplier_monthly_patterns(conn, supplier_profile_id))
         try:
             peeked = _peek_tabs(file_path, visible)
         except Exception:
@@ -272,6 +275,9 @@ def sheet_choice_message(candidates: list[str]) -> str:
 
 
 _PATTERN_PREFIX = "contains:"
+_MONTHLY_PREFIX = "monthly:"
+# The fields a "monthly:" rule can fill: amounts, the only values that come one column per month.
+MONTHLY_FIELDS = ("sales_amount", "fee_amount")
 
 
 def load_supplier_column_map(
@@ -291,7 +297,7 @@ def load_supplier_column_map(
     return {
         _normalize_col(r["source_column"]): r["canonical_field"]
         for r in rows
-        if not str(r["source_column"]).strip().lower().startswith(_PATTERN_PREFIX)
+        if not str(r["source_column"]).strip().lower().startswith((_PATTERN_PREFIX, _MONTHLY_PREFIX))
     }
 
 
@@ -320,6 +326,77 @@ def load_supplier_column_map_patterns(
             substring = _normalize_col(raw[len(_PATTERN_PREFIX):])
             patterns.append((substring, r["canonical_field"]))
     return patterns
+
+
+def load_supplier_monthly_patterns(
+    conn: object,
+    supplier_profile_id: int,
+) -> list[tuple[str, str]]:
+    """
+    Load "monthly:" rules for a supplier as [(substring_normalized, canonical_field), ...].
+
+    For files that carry an amount as one column per month instead of one row per month (e.g.
+    Labcorp's quarterly report: "Apr-26 CM Collected Revenue:", "May-26 ...", "Jun-26 ..."). A
+    column map row with source_column = "monthly:Collected Revenue" takes every column whose header
+    contains "collected revenue" and names a month (normalizer.parse_month_from_header), and the
+    reader turns each file row into one row per month, dated the first of that month.
+    """
+    rows = conn.execute(
+        "SELECT source_column, canonical_field FROM supplier_column_map WHERE supplier_profile_id = ?",
+        (supplier_profile_id,),
+    ).fetchall()
+    rules = []
+    for r in rows:
+        raw = str(r["source_column"]).strip()
+        if raw.lower().startswith(_MONTHLY_PREFIX) and r["canonical_field"] in MONTHLY_FIELDS:
+            rules.append((_normalize_col(raw[len(_MONTHLY_PREFIX):]), r["canonical_field"]))
+    return rules
+
+
+def _monthly_columns(headers: list, rules: list[tuple[str, str]]) -> dict[str, list[tuple[object, str]]]:
+    """{canonical field: [(raw column, 'YYYY-MM-01'), ...]} for the headers "monthly:" rules take."""
+    found: dict[str, list[tuple[object, str]]] = {}
+    for raw_col in headers:
+        norm = _normalize_col(str(raw_col))
+        for substring, canonical in rules:
+            if substring in norm:
+                month = parse_month_from_header(raw_col)
+                if month:
+                    found.setdefault(canonical, []).append((raw_col, month))
+                    break
+    return found
+
+
+def _month_label(month: str) -> str:
+    return datetime.strptime(month, "%Y-%m-%d").strftime("%b %Y")
+
+
+def _numbers(values: pd.Series) -> pd.Series:
+    return pd.to_numeric(values.map(parse_amount, na_action="ignore"), errors="coerce")
+
+
+def _split_by_month(
+    df: pd.DataFrame, month_values: dict[str, pd.DataFrame], derived_fee_rate: Optional[float],
+) -> pd.DataFrame:
+    """
+    One row per file row per month, in file order: *month_values* is {canonical field: amounts, one
+    column per month ('YYYY-MM-01'), indexed like df}. Each month's rows carry that month's amount(s)
+    and the month as process_date. Every file row gets a row for every month, as when the rows are
+    copied once per month by hand: a blank or zero amount is a 0.00 row.
+    """
+    from .constants import CANONICAL_FEE_AMOUNT, CANONICAL_PROCESS_DATE, CANONICAL_SALES_AMOUNT
+    months = sorted({m for frame in month_values.values() for m in frame.columns})
+    parts = []
+    for month in months:
+        part = df.copy()
+        for field, frame in month_values.items():
+            part[field] = frame[month].fillna(0.0) if month in frame.columns else 0.0
+        if derived_fee_rate is not None:
+            part[CANONICAL_FEE_AMOUNT] = part[CANONICAL_SALES_AMOUNT] * derived_fee_rate
+        part[CANONICAL_PROCESS_DATE] = month
+        parts.append(part)
+    out = pd.concat(parts) if parts else df.iloc[0:0]
+    return out.sort_values([SOURCE_ROW_COL, CANONICAL_PROCESS_DATE], kind="stable")
 
 
 _STREAM_CHUNK = 100_000
@@ -512,6 +589,7 @@ def check_columns(
     header_row = supplier_profile.get("header_row") or 0
     col_map = load_supplier_column_map(conn, supplier_id)
     patterns = load_supplier_column_map_patterns(conn, supplier_id)
+    monthly_rules = load_supplier_monthly_patterns(conn, supplier_id)
     chosen = _normalize_chosen(columns)
 
     sheets: list[str] = []
@@ -525,7 +603,8 @@ def check_columns(
         sheet_name, sheets = choice.sheet, choice.sheets
 
     rows = peek_rows(file_path, sheet_name)
-    header_row = find_header_row(rows, header_row, {**col_map, **chosen}, patterns, frozenset(chosen))
+    header_row = find_header_row(rows, header_row, {**col_map, **chosen}, patterns + monthly_rules,
+                                 frozenset(chosen))
 
     def held(index: int) -> tuple[list[str], dict, set[str]]:
         raw = tuple(rows[index]) if index < len(rows) else ()
@@ -534,6 +613,11 @@ def check_columns(
             width -= 1
         names = [n for n, v in zip(_header_names(raw, width), raw) if v is not None and str(v).strip()]
         rename, found = _match_columns(names, *_with_chosen(col_map, patterns, chosen, names))
+        # A field read from one column per month is found too (shown as its first month's column).
+        for field, month_cols in _monthly_columns([n for n in names if n not in rename], monthly_rules).items():
+            if field not in found:
+                found.add(field)
+                rename[month_cols[0][0]] = field
         return names, rename, found
 
     headers, rename, found = held(header_row)
@@ -600,6 +684,7 @@ def read_supplier_file_detailed(
     warnings: list[str] = []
     col_map = load_supplier_column_map(conn, supplier_id)
     col_map_patterns = load_supplier_column_map_patterns(conn, supplier_id)
+    monthly_rules = load_supplier_monthly_patterns(conn, supplier_id)
     chosen = _normalize_chosen(columns)
 
     if sheet and not _is_csv(file_path):
@@ -619,8 +704,8 @@ def read_supplier_file_detailed(
             top_rows = peek_rows(file_path, sheet_name)
         except Exception:
             top_rows = []      # unreadable: the read below reports why
-        found_row = find_header_row(top_rows, header_row, {**col_map, **chosen}, col_map_patterns,
-                                    frozenset(chosen))
+        found_row = find_header_row(top_rows, header_row, {**col_map, **chosen},
+                                    col_map_patterns + monthly_rules, frozenset(chosen))
         if found_row != header_row:
             warnings.append(
                 f"Column headers found on row {found_row + 1} of the sheet, not row {header_row + 1} "
@@ -701,13 +786,35 @@ def read_supplier_file_detailed(
     df_out.rename(columns=rename, inplace=True)
     dropped = dropped.rename(columns=rename)
 
+    # Amounts that come one column per month ("monthly:" rules). A field matched at upload is read
+    # from that column instead. Until the rows are split (below, once the total rows are out), the
+    # field holds the row's amount over all months: the file's own total column when it has one.
+    matched_at_upload = {canonical for raw_col, canonical in rename.items() if _normalize_col(str(raw_col)) in chosen}
+    monthly = _monthly_columns(
+        [c for c in df.columns if c not in rename and c != SOURCE_ROW_COL],
+        [(substring, canonical) for substring, canonical in monthly_rules if canonical not in matched_at_upload],
+    )
+    month_values: dict[str, pd.DataFrame] = {}
+    month_totals: dict[str, object] = {}          # field -> the file's own all-months column, to check
+    for canonical, month_cols in monthly.items():
+        amounts = pd.DataFrame({raw_col: _numbers(df_out[raw_col]) for raw_col, _ in month_cols})
+        # Two columns for one month are added up.
+        month_values[canonical] = amounts.T.groupby([month for _, month in month_cols]).sum(min_count=1).T
+        if canonical in found_canonical:
+            month_totals[canonical] = next(raw_col for raw_col, c in rename.items() if c == canonical)
+        else:
+            df_out[canonical] = month_values[canonical].sum(axis=1, min_count=1)
+            found_canonical.add(canonical)
+
     # If the file has no per-row fee column at all — only a per-row sales/
     # revenue figure plus a single flat rate stated on the supplier's own
     # ledger (e.g. Labcorp: "3% Admin. Fee due") — derive fee_amount from
     # sales_amount * fee_rate rather than requiring an explicit fee column.
     from .constants import CANONICAL_SALES_AMOUNT, CANONICAL_FEE_AMOUNT
     fee_rate = supplier_profile.get("fee_rate")
-    if fee_rate and CANONICAL_FEE_AMOUNT not in found_canonical and CANONICAL_SALES_AMOUNT in found_canonical:
+    fee_derived = bool(
+        fee_rate and CANONICAL_FEE_AMOUNT not in found_canonical and CANONICAL_SALES_AMOUNT in found_canonical)
+    if fee_derived:
         df_out[CANONICAL_FEE_AMOUNT] = pd.to_numeric(
             df_out[CANONICAL_SALES_AMOUNT].map(parse_amount, na_action="ignore"), errors="coerce"
         ) * float(fee_rate)
@@ -737,10 +844,25 @@ def read_supplier_file_detailed(
         )
 
     # Warn about unmapped columns
+    monthly_raw = {raw_col for month_cols in monthly.values() for raw_col, _ in month_cols}
     unmapped = [c for c in df.columns
-                if c not in rename and c != SOURCE_ROW_COL and _normalize_col(str(c)) not in col_map]
+                if c not in rename and c not in monthly_raw and c != SOURCE_ROW_COL
+                and _normalize_col(str(c)) not in col_map]
     if unmapped:
         warnings.append(f"Unmapped columns (will be ignored): {unmapped}")
+
+    # A file with one amount by month and the other as a single figure can't be split: there is no
+    # telling which month the single figure belongs to.
+    if month_values:
+        for canonical in (CANONICAL_SALES_AMOUNT, CANONICAL_FEE_AMOUNT):
+            derived = canonical == CANONICAL_FEE_AMOUNT and fee_derived
+            if canonical in found_canonical and canonical not in month_values and not derived:
+                by_month = ", ".join(sorted(month_values))
+                raise ValueError(
+                    f"The file has {by_month} in one column per month but {canonical} in a single column, so "
+                    f"its rows can't be split by month. Add a 'monthly:' column map rule for the {canonical} "
+                    f"columns too, or remove the one for {by_month} (Admin > Column Maps)."
+                )
 
     # Totals, subtotals and notes the supplier's blank column didn't catch.
     totals = find_total_rows(df_out, SOURCE_ROW_COL)
@@ -748,6 +870,24 @@ def read_supplier_file_detailed(
         found = df_out[totals.drop].assign(**{DROP_REASON_COL: totals.reasons})
         dropped = pd.concat([dropped, found]).sort_values(SOURCE_ROW_COL)
         df_out = df_out[~totals.drop]
+
+    if month_values:
+        month_values = {canonical: frame.loc[df_out.index] for canonical, frame in month_values.items()}
+        for canonical, total_col in month_totals.items():
+            gap = (_numbers(df_out[canonical]).fillna(0) - month_values[canonical].sum(axis=1)).abs()
+            if (gap > 0.005).any():
+                first = df_out.loc[gap.idxmax(), SOURCE_ROW_COL]
+                warnings.append(
+                    f"On {int((gap > 0.005).sum())} row(s) the monthly columns don't add up to '{total_col}' "
+                    f"(by up to {gap.max():,.2f}, on sheet row {first}). The monthly amounts were used."
+                )
+        file_rows = len(df_out)
+        df_out = _split_by_month(df_out, month_values, float(fee_rate) if fee_derived else None)
+        months = sorted({m for frame in month_values.values() for m in frame.columns})
+        warnings.append(
+            f"Split into one row per month ({', '.join(_month_label(m) for m in months)}) from the file's monthly "
+            f"columns: {file_rows:,} file row(s) became {len(df_out):,}. A month with no amount is a 0.00 row."
+        )
 
     df_out.reset_index(drop=True, inplace=True)
     return ReadResult(df_out, warnings, dropped.reset_index(drop=True), totals.checks)

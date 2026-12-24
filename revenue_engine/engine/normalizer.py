@@ -178,6 +178,39 @@ def parse_date(value: Optional[object], dayfirst: bool = False) -> Optional[str]
         return None
 
 
+_MONTH_NAMES = ("jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+                "sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+_MONTH_NUMBER = {name: i for i, name in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
+# "Apr-26", "April 2026", "Sept. '26": a month name (whole word) and a 2- or 4-digit year
+# (a day in between, "Dec 31 2025", is skipped).
+_HEADER_MONTH_NAME = re.compile(rf"(?<![a-z])({_MONTH_NAMES})(?![a-z])[\s\-/'’.,]*"
+                                rf"(?:\d{{1,2}},?\s+(?=\d{{4}}))?(\d{{4}}|\d{{2}})(?!\d)", re.IGNORECASE)
+# "2026-04" (also the start of a date header, "2026-04-01 00:00:00") and "04/2026".
+_HEADER_YEAR_MONTH = re.compile(r"(?<![\d/\-])(20\d{2})[-/](0?[1-9]|1[0-2])(?!\d)")
+_HEADER_MONTH_YEAR = re.compile(r"(?<![\d/\-])(0?[1-9]|1[0-2])[-/](20\d{2})(?!\d)")
+
+
+def parse_month_from_header(header: Optional[object]) -> Optional[str]:
+    """
+    The month a column header names, as its first day ('YYYY-MM-01'), or None:
+        'Apr-26 CM Collected Revenue:' -> '2026-04-01'      'Sales May 2026' -> '2026-05-01'
+        '2026-06 Fee' -> '2026-06-01'                       '2Q 2026 Total Revenue' -> None
+    """
+    text = " ".join(str(header or "").split())
+    m = _HEADER_MONTH_NAME.search(text)
+    if m:
+        year = int(m.group(2))
+        return f"{year + 2000 if year < 100 else year:04d}-{_MONTH_NUMBER[m.group(1)[:3].lower()]:02d}-01"
+    m = _HEADER_YEAR_MONTH.search(text)
+    if m:
+        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-01"
+    m = _HEADER_MONTH_YEAR.search(text)
+    if m:
+        return f"{int(m.group(2)):04d}-{int(m.group(1)):02d}-01"
+    return None
+
+
 def first_of_month(date_str: Optional[str]) -> Optional[str]:
     """
     Given an ISO date string, return the first day of that month.
